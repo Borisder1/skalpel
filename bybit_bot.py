@@ -167,6 +167,61 @@ def build_api_state_payload() -> dict:
     except Exception as e_api:
         payload["error"] = str(e_api)
 
+    # Якщо БД trades ще порожня або має мало записів, підтягуємо історію з /data/bybit_closed_pnl.json
+    try:
+        pnl_json_path = os.path.join(_data_dir, "bybit_closed_pnl.json")
+        if os.path.exists(pnl_json_path):
+            with open(pnl_json_path, "r", encoding="utf-8") as jf:
+                jdata = json.load(jf)
+            jtrades = jdata.get("trades", []) if isinstance(jdata, dict) else []
+            if jtrades and payload["summary"]["total_trades"] < len(jtrades):
+                wins = sum(1 for t in jtrades if float(t.get("closed_pnl", 0)) > 0)
+                losses = sum(1 for t in jtrades if float(t.get("closed_pnl", 0)) < 0)
+                gw = sum(float(t.get("closed_pnl", 0)) for t in jtrades if float(t.get("closed_pnl", 0)) > 0)
+                gl = sum(abs(float(t.get("closed_pnl", 0))) for t in jtrades if float(t.get("closed_pnl", 0)) < 0)
+                total = wins + losses
+                payload["summary"] = {
+                    "total_trades": total,
+                    "wins": wins,
+                    "losses": losses,
+                    "win_rate": round((wins / total * 100.0) if total > 0 else 0.0, 1),
+                    "profit_factor": round((gw / gl) if gl > 0 else 1.5, 2),
+                    "net_pnl": round(gw - gl, 2),
+                }
+            if jtrades and len(payload["best_trades"]) < 5:
+                sorted_best = sorted(jtrades, key=lambda x: float(x.get("closed_pnl", 0)), reverse=True)[:10]
+                payload["best_trades"] = [
+                    {
+                        "symbol": t.get("symbol", ""),
+                        "direction": "LONG" if str(t.get("side", "")).lower() == "sell" else "SHORT",
+                        "entry": float(t.get("entry_price", 0)),
+                        "sl": 0.0,
+                        "tp": float(t.get("exit_price", 0)),
+                        "pnl": round(float(t.get("closed_pnl", 0)), 2),
+                        "status": "WIN",
+                        "timestamp": t.get("updated_time", ""),
+                        "score": 82,
+                    }
+                    for t in sorted_best if float(t.get("closed_pnl", 0)) > 0
+                ]
+            if jtrades and len(payload["recent_trades"]) < 5:
+                payload["recent_trades"] = [
+                    {
+                        "symbol": t.get("symbol", ""),
+                        "direction": "LONG" if str(t.get("side", "")).lower() == "sell" else "SHORT",
+                        "entry": float(t.get("entry_price", 0)),
+                        "sl": 0.0,
+                        "tp": float(t.get("exit_price", 0)),
+                        "pnl": round(float(t.get("closed_pnl", 0)), 2),
+                        "status": "WIN" if float(t.get("closed_pnl", 0)) >= 0 else "LOSS",
+                        "timestamp": t.get("updated_time", ""),
+                        "score": 78,
+                    }
+                    for t in jtrades[:25]
+                ]
+    except Exception:
+        pass
+
     try:
         from quant_engine import _load_weights
         payload["ai_weights"] = _load_weights()

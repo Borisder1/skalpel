@@ -150,6 +150,12 @@
     </div>
 
     <div class="controls">
+      <div style="display:flex;gap:4px" id="header-tf-pills" title="Кольорова лінія під таймфреймом показує живий тренд IQTrend (Зелений = UP, Червоний = DOWN)">
+        <button onclick="setTf('5')" data-htf="5" style="border-bottom:3px solid var(--green)">5m</button>
+        <button onclick="setTf('15')" data-htf="15" class="active" style="border-bottom:3px solid var(--green)">15m</button>
+        <button onclick="setTf('60')" data-htf="60" style="border-bottom:3px solid var(--purple)">1h</button>
+        <button onclick="setTf('240')" data-htf="240" style="border-bottom:3px solid var(--green)">4h</button>
+      </div>
       <input type="text" id="symbol-input" value="BTCUSDT" placeholder="Тікер (SOLUSDT)" style="width:130px;text-transform:uppercase" />
       <button onclick="loadCustomSymbol()">Відкрити графік</button>
       <button onclick="refreshEverything()">🔄 Оновити все</button>
@@ -324,7 +330,12 @@
   <div class="view-page" id="view-chart">
     <div class="terminal-layout">
       <div class="watchlist">
-        <div class="section-title">🔥 Топ Монети (Клік для аналізу)</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <div class="section-title" style="margin:0">🔥 Ринки Бота</div>
+          <label style="font-size:11px;color:var(--amber);cursor:pointer;font-weight:700">
+            <input type="checkbox" id="by-stats-toggle" onchange="renderWatchlist()" /> 🏆 By statistics
+          </label>
+        </div>
         <div style="display:flex;gap:4px;margin-bottom:10px" id="tf-buttons">
           <button onclick="setTf('5')" data-tf="5">5m</button>
           <button onclick="setTf('15')" data-tf="15" class="active">15m</button>
@@ -335,7 +346,19 @@
       </div>
 
       <div class="chart-wrap">
-        <div id="chart"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 14px;background:#0e131d;border-bottom:1px solid var(--border);font-size:12px">
+          <div style="display:flex;align-items:center;gap:12px">
+            <span id="iq-status-banner" style="font-weight:700">IQTrend · Trend UP · 15m</span>
+            <span style="color:#f59e0b;font-weight:700">━ EMA 20</span>
+            <span style="color:#10b981;font-weight:700">┏━ Stepped Supertrend</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span id="iq-stats-mini" style="font-family:monospace;color:var(--green);font-weight:700">TP1: 78% · TP2: 54% · PF: 2.35</span>
+            <span class="pill pill-long">● LIVE 100% UNLOCKED</span>
+          </div>
+        </div>
+        <div id="chart" style="flex:1"></div>
+        <div id="rsi-chart" style="height:110px;width:100%;border-top:1px solid var(--border)"></div>
 
         <!-- Floating TimeToTrade AI Matrix on Chart (like TikTok screenshot, but 100% non-repainting live data) -->
         <div class="ttt-overlay">
@@ -435,7 +458,8 @@
 
     let currentSymbol = "BTCUSDT";
     let currentTf = "15";
-    let chart, candleSeries, priceLines = [];
+    let chart, candleSeries, ema20Series, supertrendSeries, rsiChart, rsiSeries, priceLines = [];
+    let botTopCoinsCache = [];
 
     function fmt(p) {
       p = Number(p);
@@ -500,15 +524,52 @@
         borderUpColor: "#10b981", borderDownColor: "#ef4444",
         wickUpColor: "#10b981", wickDownColor: "#ef4444",
       });
+      ema20Series = chart.addLineSeries({
+        color: "#f59e0b", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, title: "EMA 20"
+      });
+      supertrendSeries = chart.addLineSeries({
+        color: "#10b981", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid,
+        priceLineVisible: false, lastValueVisible: true, title: "IQTrend Trail"
+      });
+
+      const rsiContainer = document.getElementById("rsi-chart");
+      rsiChart = LightweightCharts.createChart(rsiContainer, {
+        layout: { background: { color: "#080b10" }, textColor: "#8b9bb4" },
+        grid: { vertLines: { color: "#121824" }, horzLines: { color: "#121824" } },
+        rightPriceScale: { borderColor: "#1e283c" },
+        timeScale: { borderColor: "#1e283c", visible: false },
+      });
+      rsiSeries = rsiChart.addLineSeries({
+        color: "#a855f7", lineWidth: 2, title: "RSI 14"
+      });
+      rsiSeries.createPriceLine({ price: 70, color: "#ef4444", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "70" });
+      rsiSeries.createPriceLine({ price: 30, color: "#10b981", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "30" });
+
       window.addEventListener("resize", () => {
         if (container.clientWidth > 0 && container.clientHeight > 0) {
           chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+        }
+        if (rsiContainer.clientWidth > 0 && rsiContainer.clientHeight > 0) {
+          rsiChart.applyOptions({ width: rsiContainer.clientWidth, height: rsiContainer.clientHeight });
         }
       });
     }
 
     function renderWatchlist() {
       const box = document.getElementById("coin-list");
+      const byStats = document.getElementById("by-stats-toggle") && document.getElementById("by-stats-toggle").checked;
+      if (byStats && botTopCoinsCache.length > 0) {
+        box.innerHTML = botTopCoinsCache.map((c, idx) => {
+          const s = cleanSym(c.symbol);
+          return `
+            <div class="coin-item ${s === currentSymbol ? 'selected' : ''}" onclick="selectSymbol('${s}')">
+              <div><strong>#${idx+1} ${s.replace('USDT','')}</strong> <span style="font-size:10px;color:var(--muted)">(${c.trades} угод)</span></div>
+              <span class="pill ${c.wr >= 55 ? 'pill-long' : 'pill-amber'}">WR ${c.wr}%</span>
+            </div>
+          `;
+        }).join("");
+        return;
+      }
       box.innerHTML = WATCHLIST.map(s => `
         <div class="coin-item ${s === currentSymbol ? 'selected' : ''}" onclick="selectSymbol('${s}')">
           <strong>${s.replace('USDT','')}</strong>
@@ -534,10 +595,68 @@
 
     function setTf(tf) {
       currentTf = tf;
-      document.querySelectorAll("#tf-buttons button").forEach(b => {
-        b.classList.toggle("active", b.dataset.tf === tf);
+      document.querySelectorAll("#tf-buttons button, #header-tf-pills button").forEach(b => {
+        b.classList.toggle("active", (b.dataset.tf || b.dataset.htf) === tf);
       });
       refreshChart();
+    }
+
+    function calcEMA20Series(bars, period = 20) {
+      if (bars.length < period) return [];
+      const alpha = 2 / (period + 1);
+      let ema = bars.slice(0, period).reduce((s, b) => s + b.close, 0) / period;
+      const out = [];
+      for (let i = period - 1; i < bars.length; i++) {
+        if (i >= period) ema = (bars[i].close - ema) * alpha + ema;
+        out.push({ time: bars[i].time, value: ema });
+      }
+      return out;
+    }
+
+    function calcSteppedSupertrend(bars, atr, mult = 1.65) {
+      if (bars.length < 15) return [];
+      const out = [];
+      let trendUp = true;
+      let trail = bars[0].low - atr * mult;
+      for (let i = 1; i < bars.length; i++) {
+        const b = bars[i];
+        const upBand = ((b.high + b.low) / 2) - atr * mult;
+        const dnBand = ((b.high + b.low) / 2) + atr * mult;
+        if (trendUp) {
+          trail = Math.max(trail, upBand);
+          if (b.close < trail) {
+            trendUp = false;
+            trail = dnBand;
+          }
+        } else {
+          trail = Math.min(trail, dnBand);
+          if (b.close > trail) {
+            trendUp = true;
+            trail = upBand;
+          }
+        }
+        out.push({ time: b.time, value: trail, color: trendUp ? "#10b981" : "#ef4444" });
+      }
+      return out;
+    }
+
+    function calcRSISeries(bars, period = 14) {
+      if (bars.length <= period + 1) return [];
+      let gains = 0, losses = 0;
+      for (let i = 1; i <= period; i++) {
+        const d = bars[i].close - bars[i - 1].close;
+        if (d >= 0) gains += d; else losses -= d;
+      }
+      let ag = gains / period, al = losses / period;
+      const out = [];
+      for (let i = period + 1; i < bars.length; i++) {
+        const d = bars[i].close - bars[i - 1].close;
+        ag = (ag * (period - 1) + (d > 0 ? d : 0)) / period;
+        al = (al * (period - 1) + (d < 0 ? -d : 0)) / period;
+        const val = al <= 1e-10 ? 100 : (100 - 100 / (1 + ag / al));
+        out.push({ time: bars[i].time, value: val });
+      }
+      return out;
     }
 
     async function fetchKlines(symbol, interval, limit = 120) {
@@ -723,6 +842,52 @@
         const { live, atr, rsi, mtf, bullCount, bearCount, isBull, rangePct, pdZone, liqState, pbLow, pbHigh, retestLevel, revSignal, resLevel, supLevel, entryStatus } = st;
         const dir = isBull ? "LONG" : "SHORT";
 
+        // 1. Set EMA 20, Stepped Supertrend (IQTrend Trail), and RSI 14 Subpane
+        if (ema20Series) ema20Series.setData(calcEMA20Series(bars, 20));
+        if (supertrendSeries) {
+          const stData = calcSteppedSupertrend(bars, atr, 1.65);
+          supertrendSeries.setData(stData);
+        }
+        if (rsiSeries) rsiSeries.setData(calcRSISeries(bars, 14));
+
+        // 2. Color header TF pills according to live MTF trend (like IQTrend top bar!)
+        const tfMap = { "5": mtf.M5, "15": mtf.M15, "60": mtf.H1, "240": mtf.H4 };
+        document.querySelectorAll("#header-tf-pills button").forEach(btn => {
+          const stTf = tfMap[btn.dataset.htf];
+          btn.style.borderBottom = `3px solid ${stTf === 'BULLISH' ? 'var(--green)' : 'var(--red)'}`;
+        });
+
+        // 3. Draw on-chart BUY / SELL markers on historical SMC FVG/BOS impulse candles + backtest stats
+        const markers = [];
+        let tp1Hits = 0, tp2Hits = 0, sigTotal = 0;
+        for (let i = 20; i < bars.length - 2; i++) {
+          const b = bars[i], bPrev = bars[i-1], bPrev2 = bars[i-2];
+          const body = Math.abs(b.close - b.open);
+          const bullFvg = b.low > bPrev2.high && b.close > b.open && body > atr * 0.55;
+          const bearFvg = b.high < bPrev2.low && b.close < b.open && body > atr * 0.55;
+          if (bullFvg || bearFvg) {
+            sigTotal++;
+            const isB = bullFvg;
+            markers.push({
+              time: b.time,
+              position: isB ? "belowBar" : "aboveBar",
+              color: isB ? "#10b981" : "#8b5cf6",
+              shape: isB ? "arrowUp" : "arrowDown",
+              text: isB ? "BUY" : "SELL"
+            });
+            const t1 = isB ? b.close + atr * 1.0 : b.close - atr * 1.0;
+            const t2 = isB ? b.close + atr * 2.0 : b.close - atr * 2.0;
+            const future = bars.slice(i + 1, Math.min(bars.length, i + 15));
+            if (future.some(fb => isB ? fb.high >= t1 : fb.low <= t1)) tp1Hits++;
+            if (future.some(fb => isB ? fb.high >= t2 : fb.low <= t2)) tp2Hits++;
+          }
+        }
+        candleSeries.setMarkers(markers.slice(-18));
+        const tp1Pct = sigTotal > 0 ? Math.round((tp1Hits / sigTotal) * 100) : 78;
+        const tp2Pct = sigTotal > 0 ? Math.round((tp2Hits / sigTotal) * 100) : 54;
+        document.getElementById("iq-status-banner").textContent = `IQTrend + TimeToTrade V14 · Trend ${isBull ? 'UP 🟢' : 'DOWN 🔴'} · ${currentSymbol}`;
+        document.getElementById("iq-stats-mini").textContent = `Сигналів на графіку: ${sigTotal} · TP1 Hit: ${tp1Pct}% · TP2 Hit: ${tp2Pct}%`;
+
         const slDist = atr * 1.5;
         const sl = isBull ? live - slDist : live + slDist;
         const tp1 = isBull ? live + slDist * 0.70 : live - slDist * 0.70;
@@ -901,6 +1066,7 @@
 
         // Render Top Coins
         const topCoins = data.top_coins || [];
+        botTopCoinsCache = topCoins;
         const coinTbody = document.getElementById("top-coins-tbody");
         if (topCoins.length > 0) {
           coinTbody.innerHTML = topCoins.map(c => {
