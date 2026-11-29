@@ -227,6 +227,13 @@ def build_api_state_payload() -> dict:
         payload["ai_weights"] = _load_weights()
     except Exception:
         pass
+    try:
+        from news_oracle import get_us_macro_events, check_macro_volatility_window
+        payload["macro_events"] = get_us_macro_events()[-12:]
+        payload["macro_window"] = check_macro_volatility_window()
+    except Exception:
+        payload["macro_events"] = []
+        payload["macro_window"] = {}
     return payload
 
 
