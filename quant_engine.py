@@ -375,6 +375,7 @@ def score_setup(
     is_impulse_bear: bool = False,
     # Додатково
     symbol: str = "",
+    key_zones: dict = None,
 ) -> dict:
     """
     Миттєво оцінює якість сетапу по 8 факторах.
@@ -431,7 +432,21 @@ def score_setup(
         total_score += 0.03
         
     aff_bonus, aff_note = _get_symbol_affinity_bonus(symbol)
-    total_score = _clamp(total_score + aff_bonus)
+    mtf_bonus = 0.0
+    mtf_note = ""
+    if isinstance(key_zones, dict):
+        pd_zone = key_zones.get("pd_zone", "EQUILIBRIUM")
+        aligned_cnt = int(key_zones.get("mtf_bull_count", 3) if is_long else key_zones.get("mtf_bear_count", 3))
+        if aligned_cnt >= 4:
+            mtf_bonus += 0.04
+            mtf_note += f" | 🧭 MTF {aligned_cnt}/5"
+        elif aligned_cnt <= 2:
+            mtf_bonus -= 0.06
+            mtf_note += f" | ⚠️ MTF слабкий ({aligned_cnt}/5)"
+        if (is_long and pd_zone == "DISCOUNT") or (not is_long and pd_zone == "PREMIUM"):
+            mtf_bonus += 0.03
+            mtf_note += f" | 🎯 Зона {pd_zone}"
+    total_score = _clamp(total_score + aff_bonus + mtf_bonus)
 
     # Вердикт
     if total_score >= 0.70:  # V10.2: калібрований поріг
@@ -460,7 +475,7 @@ def score_setup(
     strong = ", ".join(f"{factor_names_ua.get(k, k)}={v:.0%}" for k, v in top_factors)
     weak = ", ".join(f"{factor_names_ua.get(k, k)}={v:.0%}" for k, v in weak_factors)
     
-    rationale = f"Score {total_score:.0%} | Сильні: {strong} | Слабкі: {weak}{aff_note}"
+    rationale = f"Score {total_score:.0%} | Сильні: {strong} | Слабкі: {weak}{aff_note}{mtf_note}"
 
     return {
         "score": round(total_score, 4),

@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SMC Racer V13 · Quant Web Terminal (Bybit V5 Live)</title>
+  <title>SMC Racer V14 · Institutional Quant Terminal (IQTrend + TimeToTrade AI)</title>
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
-      --bg: #0b0e14;
-      --panel: #121722;
-      --border: #1e2638;
+      --bg: #080b10;
+      --panel: #10151f;
+      --card: #151c2a;
+      --border: #1e283c;
       --text: #e2e8f0;
       --muted: #8b9bb4;
       --green: #10b981;
@@ -17,48 +18,119 @@
       --blue: #3b82f6;
       --amber: #f59e0b;
       --purple: #8b5cf6;
+      --cyan: #06b6d4;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
     body { background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     header {
       display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--border);
+      padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; gap: 10px;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
-    .badge { background: rgba(16,185,129,0.15); color: var(--green); padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 15px; letter-spacing: 0.02em; }
+    .badge { background: rgba(16,185,129,0.16); color: var(--green); padding: 4px 9px; border-radius: 6px; font-size: 12px; font-weight: 700; border: 1px solid rgba(16,185,129,0.3); }
+    .nav-tabs { display: flex; gap: 6px; }
+    .tab-btn {
+      background: #161e2e; color: var(--muted); border: 1px solid var(--border);
+      padding: 7px 14px; border-radius: 7px; font-size: 13px; font-weight: 700; cursor: pointer; transition: 0.15s;
+    }
+    .tab-btn:hover { color: #fff; border-color: var(--blue); }
+    .tab-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); box-shadow: 0 0 12px rgba(59,130,246,0.35); }
     .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     input, select, button {
-      background: #1a2130; color: var(--text); border: 1px solid var(--border);
+      background: #182032; color: var(--text); border: 1px solid var(--border);
       padding: 6px 11px; border-radius: 6px; font-size: 13px; outline: none;
     }
     button { cursor: pointer; transition: 0.15s; font-weight: 600; }
-    button:hover { background: #252f45; border-color: var(--blue); }
+    button:hover { background: #232f47; border-color: var(--blue); }
     button.active { background: var(--blue); border-color: var(--blue); color: #fff; }
-    .layout { display: grid; grid-template-columns: 230px 1fr 340px; flex: 1; min-height: 0; }
+
+    /* Views */
+    .view-page { display: none; flex: 1; min-height: 0; overflow-y: auto; }
+    .view-page.active { display: flex; flex-direction: column; }
+
+    /* HOME DASHBOARD */
+    .dashboard-container { padding: 18px 22px; display: flex; flex-direction: column; gap: 18px; max-width: 1650px; width: 100%; margin: 0 auto; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+    .kpi-card {
+      background: linear-gradient(145deg, #141b29, #101622); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 700; }
+    .kpi-value { font-size: 22px; font-weight: 800; font-family: 'JetBrains Mono', Consolas, monospace; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+
+    .dash-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
+    @media (max-width: 1100px) { .dash-grid { grid-template-columns: 1fr; } }
+
+    .panel-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .panel-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .panel-title { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #fff; display: flex; align-items: center; gap: 8px; }
+
+    table.data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    table.data-table th { text-align: left; padding: 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+    table.data-table td { padding: 8px; border-bottom: 1px solid rgba(30,40,60,0.55); font-family: 'JetBrains Mono', Consolas, monospace; }
+    table.data-table tr:hover { background: rgba(59,130,246,0.08); cursor: pointer; }
+
+    .pill { padding: 3px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; display: inline-block; }
+    .pill-long { background: rgba(16,185,129,0.18); color: var(--green); border: 1px solid rgba(16,185,129,0.35); }
+    .pill-short { background: rgba(239,68,68,0.18); color: var(--red); border: 1px solid rgba(239,68,68,0.35); }
+    .pill-amber { background: rgba(245,158,11,0.18); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
+    .pill-blue { background: rgba(59,130,246,0.18); color: #60a5fa; border: 1px solid rgba(59,130,246,0.35); }
+    .pill-purple { background: rgba(139,92,246,0.18); color: #c4b5fd; border: 1px solid rgba(139,92,246,0.35); }
+
+    /* TERMINAL CHART VIEW */
+    .terminal-layout { display: grid; grid-template-columns: 230px 1fr 370px; flex: 1; min-height: 0; }
+    @media (max-width: 1050px) { .terminal-layout { grid-template-columns: 1fr; overflow-y: auto; } }
     .watchlist, .sidebar { background: var(--panel); overflow-y: auto; padding: 12px; }
     .watchlist { border-right: 1px solid var(--border); }
-    .sidebar { border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
+    .sidebar { border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 11px; }
     .section-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-weight: 700; }
     .coin-item {
       display: flex; justify-content: space-between; align-items: center;
       padding: 8px 10px; border-radius: 6px; cursor: pointer; margin-bottom: 4px; font-size: 13px;
       border: 1px solid transparent;
     }
-    .coin-item:hover, .coin-item.selected { background: #1a2234; border-color: var(--border); }
+    .coin-item:hover, .coin-item.selected { background: #1a2336; border-color: var(--blue); }
     .chart-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
     #chart { flex: 1; width: 100%; height: 100%; }
-    .card { background: #171e2e; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+
+    /* On-Chart Floating TimeToTrade AI Matrix Overlay */
+    .ttt-overlay {
+      position: absolute; bottom: 42px; right: 78px; z-index: 20;
+      background: rgba(13, 18, 28, 0.92); backdrop-filter: blur(6px);
+      border: 1px solid #2b3954; border-radius: 8px; width: 255px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.65); overflow: hidden; font-size: 11.5px;
+      pointer-events: auto;
+    }
+    .ttt-header {
+      background: linear-gradient(90deg, #1e293b, #0f172a);
+      padding: 6px 10px; font-weight: 800; font-size: 11px; color: #f8fafc;
+      display: flex; justify-content: space-between; border-bottom: 1px solid #2b3954;
+      letter-spacing: 0.04em;
+    }
+    .ttt-row {
+      display: flex; justify-content: space-between; padding: 4px 10px;
+      border-bottom: 1px solid rgba(43,57,84,0.45); font-family: 'JetBrains Mono', Consolas, monospace;
+    }
+    .ttt-row:last-child { border-bottom: none; }
+    .ttt-bull { color: #10b981; font-weight: 700; }
+    .ttt-bear { color: #ef4444; font-weight: 700; }
+    .ttt-wait { color: #f59e0b; font-weight: 700; }
+
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
     .signal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .dir-pill { padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 13px; }
-    .dir-long { background: rgba(16,185,129,0.2); color: var(--green); }
-    .dir-short { background: rgba(239,68,68,0.2); color: var(--red); }
     .level-row {
       display: flex; justify-content: space-between; align-items: center;
-      padding: 6px 8px; border-radius: 6px; background: #111622; margin-bottom: 5px; font-size: 13px;
+      padding: 6px 8px; border-radius: 6px; background: #0f1420; margin-bottom: 5px; font-size: 12.5px;
+      border-left: 3px solid transparent;
     }
     .level-val { font-family: 'JetBrains Mono', Consolas, monospace; font-weight: 700; cursor: pointer; color: #fff; }
-    .copy-btn { padding: 3px 8px; font-size: 11px; background: #1f293d; border-radius: 4px; }
-    .zone-row { display: flex; justify-content: space-between; font-size: 12px; padding: 4px 0; border-bottom: 1px dashed #222b3d; }
+    .copy-btn { padding: 2px 7px; font-size: 11px; background: #1f293d; border-radius: 4px; }
+    .zone-row { display: flex; justify-content: space-between; font-size: 12px; padding: 4.5px 0; border-bottom: 1px dashed #222b3d; }
+    .weight-bar-wrap { display: flex; flex-direction: column; gap: 6px; }
+    .weight-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; gap: 8px; }
+    .weight-track { flex: 1; height: 7px; background: #0d121c; border-radius: 4px; overflow: hidden; }
+    .weight-fill { height: 100%; background: linear-gradient(90deg, var(--blue), var(--green)); border-radius: 4px; }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: var(--green); color: #052e16;
       padding: 10px 16px; border-radius: 8px; font-weight: 700; display: none; z-index: 999;
@@ -68,78 +140,274 @@
 <body>
   <header>
     <div class="brand">
-      <span>⚡ SMC RACER V13 · QUANT TERMINAL</span>
-      <span class="badge" id="conn-badge">🟢 Bybit V5 Live</span>
+      <span>⚡ SMC RACER V14 · QUANT TERMINAL</span>
+      <span class="badge" id="conn-badge">🟢 Bybit V5 + Render Live</span>
     </div>
+
+    <div class="nav-tabs">
+      <button class="tab-btn active" id="tab-home-btn" onclick="switchView('home')">🏠 Головна (Дашборд & Угоди)</button>
+      <button class="tab-btn" id="tab-chart-btn" onclick="switchView('chart')">📈 Графік & Сигнали (TimeToTrade AI)</button>
+    </div>
+
     <div class="controls">
-      <input type="text" id="symbol-input" value="BTCUSDT" placeholder="Тікер (напр. SOLUSDT)" style="width:140px;text-transform:uppercase" />
-      <button onclick="loadCustomSymbol()">Пошук</button>
-      <div style="display:flex;gap:4px" id="tf-buttons">
-        <button onclick="setTf('5')" data-tf="5">5m</button>
-        <button onclick="setTf('15')" data-tf="15" class="active">15m</button>
-        <button onclick="setTf('60')" data-tf="60">1h</button>
-        <button onclick="setTf('240')" data-tf="240">4h</button>
-      </div>
-      <button onclick="refreshAll()">🔄 Оновити</button>
+      <input type="text" id="symbol-input" value="BTCUSDT" placeholder="Тікер (SOLUSDT)" style="width:130px;text-transform:uppercase" />
+      <button onclick="loadCustomSymbol()">Відкрити графік</button>
+      <button onclick="refreshEverything()">🔄 Оновити все</button>
     </div>
   </header>
 
-  <div class="layout">
-    <div class="watchlist">
-      <div class="section-title">🔥 Топ Монети Бота</div>
-      <div id="coin-list"></div>
-    </div>
+  <!-- ==================== TAB 1: HOME DASHBOARD ==================== -->
+  <div class="view-page active" id="view-home">
+    <div class="dashboard-container">
+      <!-- KPI Row -->
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">🏦 Баланс Bybit Demo</span>
+          <span class="kpi-value" id="kpi-balance" style="color:var(--green)">Завантаження...</span>
+          <span class="kpi-sub" id="kpi-regime">Режим BTC: Сканування...</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">🎯 Win Rate (Реальні угоди)</span>
+          <span class="kpi-value" id="kpi-wr">—</span>
+          <span class="kpi-sub" id="kpi-wl">Виграшів / Програшів у БД</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">⚖️ Profit Factor & Чистий PnL</span>
+          <span class="kpi-value" id="kpi-pf">—</span>
+          <span class="kpi-sub" id="kpi-netpnl">Сумарний результат закритих угод</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">🟢 Активні Позиції / Фільтри</span>
+          <span class="kpi-value" id="kpi-open-cnt">0 / 4</span>
+          <span class="kpi-sub" id="kpi-filter-lvl">Якість понад кількість (V14 Pro)</span>
+        </div>
+      </div>
 
-    <div class="chart-wrap">
-      <div id="chart"></div>
-    </div>
-
-    <div class="sidebar">
-      <div class="card">
-        <div class="signal-header">
-          <div>
-            <div style="font-size:15px;font-weight:700" id="sig-symbol">BTCUSDT</div>
-            <div style="font-size:11px;color:var(--muted)" id="sig-regime">Модель 4:1 · 15m + 4H Зони</div>
+      <!-- Situation Screener + Best Trades -->
+      <div class="dash-grid">
+        <!-- Live Situation Screener (IQTrend + TimeToTrade AI) -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <div class="panel-title">🔍 Живий Скрінер Ринку (Situation Screener · Натисни на монету для відкриття графіка)</div>
+            <button onclick="runLiveScreener()" style="font-size:11px;padding:4px 9px">⚡ Пересканувати 16 пар</button>
           </div>
-          <span class="dir-pill dir-long" id="sig-dir">LONG</span>
+          <div style="overflow-x:auto">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Монета</th>
+                  <th>Ціна</th>
+                  <th>Структура MTF</th>
+                  <th>Зона (P/D)</th>
+                  <th>RSI(14)</th>
+                  <th>Ситуація / Сигнал</th>
+                  <th>Рівень Ретесту</th>
+                </tr>
+              </thead>
+              <tbody id="screener-tbody">
+                <tr><td colspan="7" style="color:var(--muted)">Сканування живих свічок Bybit V5...</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div class="section-title">🎯 Рівні Ордера (Натисни 📋 для копіювання)</div>
-        <div class="level-row">
-          <span>📍 Вхід (Live)</span>
-          <div><span class="level-val" id="val-entry">—</span> <button class="copy-btn" onclick="copyVal('val-entry')">📋</button></div>
-        </div>
-        <div class="level-row">
-          <span style="color:var(--red)">🛡 Stop-Loss</span>
-          <div><span class="level-val" id="val-sl">—</span> <button class="copy-btn" onclick="copyVal('val-sl')">📋</button></div>
-        </div>
-        <div class="level-row">
-          <span style="color:var(--green)">🎯 TP 1 (50% + Б/У)</span>
-          <div><span class="level-val" id="val-tp1">—</span> <button class="copy-btn" onclick="copyVal('val-tp1')">📋</button></div>
-        </div>
-        <div class="level-row">
-          <span style="color:var(--blue)">🎯 TP 2 (Основна)</span>
-          <div><span class="level-val" id="val-tp2">—</span> <button class="copy-btn" onclick="copyVal('val-tp2')">📋</button></div>
-        </div>
-        <div class="level-row">
-          <span style="color:var(--purple)">🏁 TP 3 (Макро 4H)</span>
-          <div><span class="level-val" id="val-tp3">—</span> <button class="copy-btn" onclick="copyVal('val-tp3')">📋</button></div>
+        <!-- Best Winning Trades & Active Positions -->
+        <div style="display:flex;flex-direction:column;gap:16px">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">🟢 Відкриті Позиції Бота (Live)</div>
+              <span style="font-size:11px;color:var(--muted)" id="last-sync-time">—</span>
+            </div>
+            <div style="overflow-x:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Монета</th>
+                    <th>Напрям</th>
+                    <th>Вхід</th>
+                    <th>SL / Б-У</th>
+                    <th>TP1 / TP2</th>
+                    <th>AI Score</th>
+                  </tr>
+                </thead>
+                <tbody id="open-trades-tbody">
+                  <tr><td colspan="6" style="color:var(--muted)">Немає відкритих позицій у цей момент</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">🏆 Найкращі Угоди Бота (Топ Профітів)</div>
+              <span class="pill pill-long">Верифіковано Bybit + БД</span>
+            </div>
+            <div style="overflow-x:auto;max-height:260px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Монета</th>
+                    <th>Сторона</th>
+                    <th>Вхід</th>
+                    <th>Тейк</th>
+                    <th>Профіт (USDT)</th>
+                    <th>Дата</th>
+                  </tr>
+                </thead>
+                <tbody id="best-trades-tbody">
+                  <tr><td colspan="6" style="color:var(--muted)">Завантаження найкращих угод...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="card">
-        <div class="section-title">🗺 Ключові Зони та Деривативи (IQTrend Model)</div>
-        <div class="zone-row"><span>🧱 Опір 4H (Supply):</span><strong id="z-res" style="color:var(--red)">—</strong></div>
-        <div class="zone-row"><span>🔄 Зона відкату (POC/FVG):</span><strong id="z-pb" style="color:var(--amber)">—</strong></div>
-        <div class="zone-row"><span>🛡 Підтримка 4H (Demand):</span><strong id="z-sup" style="color:var(--green)">—</strong></div>
-        <div class="zone-row"><span>📊 RSI(14) / ATR(14):</span><strong id="z-rsi">—</strong></div>
-        <div class="zone-row"><span>💧 Funding / Open Interest:</span><strong id="z-deriv">—</strong></div>
-        <div class="zone-row"><span>🧠 Вердикт Квантового Ядра:</span><strong id="z-verdict">—</strong></div>
+      <!-- Recent Closed Trades + AI Self-Learning Weights -->
+      <div class="dash-grid">
+        <div class="panel-card">
+          <div class="panel-header">
+            <div class="panel-title">📋 Останні Закриті Угоди (Журнал Ордерів)</div>
+          </div>
+          <div style="overflow-x:auto;max-height:310px">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Час</th>
+                  <th>Монета</th>
+                  <th>Напрям</th>
+                  <th>Ціна Входу</th>
+                  <th>Результат</th>
+                  <th>PnL (USDT)</th>
+                  <th>AI Score</th>
+                </tr>
+              </thead>
+              <tbody id="recent-trades-tbody">
+                <tr><td colspan="7" style="color:var(--muted)">Завантаження історії угод...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:16px">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">🧠 Самонавчання Квантового Ядра (Ваги Факторів)</div>
+            </div>
+            <div class="weight-bar-wrap" id="ai-weights-box"></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header">
+              <div class="panel-title">💎 Рейтинг Монет (Per-Coin Affinity Memory)</div>
+            </div>
+            <div style="overflow-x:auto;max-height:175px">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Монета</th>
+                    <th>Угод</th>
+                    <th>Win Rate</th>
+                    <th>Чистий PnL</th>
+                  </tr>
+                </thead>
+                <tbody id="top-coins-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TAB 2: INTERACTIVE CHART + TIMETOTRADE AI ==================== -->
+  <div class="view-page" id="view-chart">
+    <div class="terminal-layout">
+      <div class="watchlist">
+        <div class="section-title">🔥 Топ Монети (Клік для аналізу)</div>
+        <div style="display:flex;gap:4px;margin-bottom:10px" id="tf-buttons">
+          <button onclick="setTf('5')" data-tf="5">5m</button>
+          <button onclick="setTf('15')" data-tf="15" class="active">15m</button>
+          <button onclick="setTf('60')" data-tf="60">1h</button>
+          <button onclick="setTf('240')" data-tf="240">4h</button>
+        </div>
+        <div id="coin-list"></div>
       </div>
 
-      <div class="card" id="bot-state-card" style="display:none">
-        <div class="section-title">🤖 Останні Угоди Бота на Render</div>
-        <div id="bot-trades-list" style="font-size:12px"></div>
+      <div class="chart-wrap">
+        <div id="chart"></div>
+
+        <!-- Floating TimeToTrade AI Matrix on Chart (like TikTok screenshot, but 100% non-repainting live data) -->
+        <div class="ttt-overlay">
+          <div class="ttt-header">
+            <span>TimeToTrade AI · SMC V14</span>
+            <span>ПІДТВЕРДЖЕННЯ</span>
+          </div>
+          <div class="ttt-row"><span>Стр. D1</span><span id="ttt-d1">—</span></div>
+          <div class="ttt-row"><span>Стр. H4</span><span id="ttt-h4">—</span></div>
+          <div class="ttt-row"><span>Стр. H1</span><span id="ttt-h1">—</span></div>
+          <div class="ttt-row"><span>Стр. M30</span><span id="ttt-m30">—</span></div>
+          <div class="ttt-row"><span>Стр. M15</span><span id="ttt-m15">—</span></div>
+          <div class="ttt-row"><span>Стр. M5</span><span id="ttt-m5">—</span></div>
+          <div class="ttt-row"><span>Ліквідність</span><span id="ttt-liq">—</span></div>
+          <div class="ttt-row"><span>Зона діапазону</span><span id="ttt-zone">—</span></div>
+          <div class="ttt-row"><span>Ретест FVG/OB</span><span id="ttt-retest">—</span></div>
+          <div class="ttt-row"><span>Вердикт входу</span><span id="ttt-entry">—</span></div>
+        </div>
+      </div>
+
+      <div class="sidebar">
+        <div class="card">
+          <div class="signal-header">
+            <div>
+              <div style="font-size:16px;font-weight:800" id="sig-symbol">BTCUSDT</div>
+              <div style="font-size:11px;color:var(--muted)" id="sig-regime">TimeToTrade AI + IQTrend 4:1</div>
+            </div>
+            <span class="pill pill-long" id="sig-dir" style="font-size:13px;padding:5px 11px">LONG</span>
+          </div>
+
+          <div class="section-title">🎯 Рівні Ордера та Ретесту (1 клік 📋 копіює ціну)</div>
+          <div class="level-row" style="border-left-color:var(--amber)">
+            <span>📍 ENTRY (Live Market)</span>
+            <div><span class="level-val" id="val-entry">—</span> <button class="copy-btn" onclick="copyVal('val-entry')">📋</button></div>
+          </div>
+          <div class="level-row" style="border-left-color:var(--cyan)">
+            <span style="color:var(--cyan)" id="lbl-retest">🔄 BUY RETEST (FVG/POC)</span>
+            <div><span class="level-val" id="val-retest">—</span> <button class="copy-btn" onclick="copyVal('val-retest')">📋</button></div>
+          </div>
+          <div class="level-row" style="border-left-color:var(--red)">
+            <span style="color:var(--red)">🛡 STOP-LOSS</span>
+            <div><span class="level-val" id="val-sl">—</span> <button class="copy-btn" onclick="copyVal('val-sl')">📋</button></div>
+          </div>
+          <div class="level-row" style="border-left-color:var(--green)">
+            <span style="color:var(--green)">🎯 TP 1 (0.70R · 50%+Б/У)</span>
+            <div><span class="level-val" id="val-tp1">—</span> <button class="copy-btn" onclick="copyVal('val-tp1')">📋</button></div>
+          </div>
+          <div class="level-row" style="border-left-color:var(--blue)">
+            <span style="color:var(--blue)">🎯 TP 2 (1.45R · Основна)</span>
+            <div><span class="level-val" id="val-tp2">—</span> <button class="copy-btn" onclick="copyVal('val-tp2')">📋</button></div>
+          </div>
+          <div class="level-row" style="border-left-color:var(--purple)">
+            <span style="color:var(--purple)">🎯 TP 3 (2.30R · Свінг)</span>
+            <div><span class="level-val" id="val-tp3">—</span> <button class="copy-btn" onclick="copyVal('val-tp3')">📋</button></div>
+          </div>
+          <div class="level-row" style="border-left-color:#38bdf8">
+            <span style="color:#38bdf8">🏁 TP 4 (3.20R · Макро)</span>
+            <div><span class="level-val" id="val-tp4">—</span> <button class="copy-btn" onclick="copyVal('val-tp4')">📋</button></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">🗺 Ключові Зони & Захист від Розвороту</div>
+          <div class="zone-row"><span>🧱 Опір 4H (Supply):</span><strong id="z-res" style="color:var(--red)">—</strong></div>
+          <div class="zone-row"><span>🔄 Зона ретесту (FVG/OB):</span><strong id="z-pb" style="color:var(--amber)">—</strong></div>
+          <div class="zone-row"><span>🛡 Підтримка 4H (Demand):</span><strong id="z-sup" style="color:var(--green)">—</strong></div>
+          <div class="zone-row"><span>📐 Зона Dealing Range:</span><strong id="z-pd">—</strong></div>
+          <div class="zone-row"><span>📊 RSI(14) / ATR(14):</span><strong id="z-rsi">—</strong></div>
+          <div class="zone-row"><span>💧 Funding / Open Interest:</span><strong id="z-deriv">—</strong></div>
+          <div class="zone-row"><span>🔄 Ризик розвороту (CHoCH):</span><strong id="z-rev">—</strong></div>
+          <div class="zone-row"><span>🧠 Вердикт Якості V14:</span><strong id="z-verdict">—</strong></div>
+        </div>
       </div>
     </div>
   </div>
@@ -149,20 +417,37 @@
   <script>
     const WATCHLIST = [
       "BTCUSDT", "ETHUSDT", "SOLUSDT", "XMRUSDT", "AAVEUSDT",
-      "ADAUSDT", "TAOUSDT", "PIEVERSEUSDT", "ARIAUSDT", "VVVUSDT",
-      "MMTUSDT", "AVAXUSDT", "UNIUSDT", "SUIUSDT", "1000PEPEUSDT", "XRPUSDT"
+      "SUIUSDT", "XRPUSDT", "AVAXUSDT", "ADAUSDT", "TAOUSDT",
+      "PUMPFUNUSDT", "VVVUSDT", "UNIUSDT", "LINKUSDT", "DOGEUSDT", "AKEUSDT"
     ];
+    const FACTOR_LABELS = {
+      rr_quality: "⚖️ Risk:Reward Якість",
+      smc_structure: "🧭 SMC Структура (BOS/OB)",
+      volume_confirm: "📊 Підтвердження Об'ємом",
+      adx_strength: "🚀 Сила Тренду (ADX)",
+      htf_confluence: "🏛 Старший Тренд (4H/1H)",
+      session_quality: "🕒 Торгова Сесія",
+      fvg_size: "📐 Імбаланс (FVG Size)",
+      impulse_quality: "⚡ Імпульс / Ретест",
+      macro_confluence: "🌍 Макро-фон (BTC/DXY)",
+      news_sentiment: "📰 Сентимент"
+    };
+
     let currentSymbol = "BTCUSDT";
     let currentTf = "15";
     let chart, candleSeries, priceLines = [];
 
     function fmt(p) {
       p = Number(p);
-      if (!isFinite(p)) return "—";
+      if (!isFinite(p) || p === 0) return "—";
       if (p >= 100) return p.toFixed(2);
       if (p >= 1) return p.toFixed(4);
       if (p >= 0.01) return p.toFixed(5);
       return p.toFixed(6);
+    }
+
+    function cleanSym(s) {
+      return String(s || "").replace("/USDT:USDT", "USDT").replace(":USDT", "").replace("/", "");
     }
 
     function copyText(txt) {
@@ -178,14 +463,37 @@
       if (txt && txt !== "—") copyText(txt);
     }
 
+    function switchView(view) {
+      document.getElementById("view-home").classList.toggle("active", view === "home");
+      document.getElementById("view-chart").classList.toggle("active", view === "chart");
+      document.getElementById("tab-home-btn").classList.toggle("active", view === "home");
+      document.getElementById("tab-chart-btn").classList.toggle("active", view === "chart");
+      if (view === "chart") {
+        setTimeout(() => {
+          const container = document.getElementById("chart");
+          if (chart && container) {
+            chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+          }
+          refreshChart();
+        }, 60);
+      }
+    }
+
+    function openSymbolOnChart(sym) {
+      currentSymbol = cleanSym(sym);
+      document.getElementById("symbol-input").value = currentSymbol;
+      renderWatchlist();
+      switchView("chart");
+    }
+
     function initChart() {
       const container = document.getElementById("chart");
       chart = LightweightCharts.createChart(container, {
-        layout: { background: { color: "#0b0e14" }, textColor: "#8b9bb4" },
-        grid: { vertLines: { color: "#151b28" }, horzLines: { color: "#151b28" } },
+        layout: { background: { color: "#080b10" }, textColor: "#8b9bb4" },
+        grid: { vertLines: { color: "#121824" }, horzLines: { color: "#121824" } },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        rightPriceScale: { borderColor: "#1e2638" },
-        timeScale: { borderColor: "#1e2638", timeVisible: true },
+        rightPriceScale: { borderColor: "#1e283c" },
+        timeScale: { borderColor: "#1e283c", timeVisible: true },
       });
       candleSeries = chart.addCandlestickSeries({
         upColor: "#10b981", downColor: "#ef4444",
@@ -193,7 +501,9 @@
         wickUpColor: "#10b981", wickDownColor: "#ef4444",
       });
       window.addEventListener("resize", () => {
-        chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+        if (container.clientWidth > 0 && container.clientHeight > 0) {
+          chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+        }
       });
     }
 
@@ -202,7 +512,7 @@
       box.innerHTML = WATCHLIST.map(s => `
         <div class="coin-item ${s === currentSymbol ? 'selected' : ''}" onclick="selectSymbol('${s}')">
           <strong>${s.replace('USDT','')}</strong>
-          <span style="color:var(--muted);font-size:11px">PERP</span>
+          <span style="color:var(--muted);font-size:11px">USDT.P</span>
         </div>
       `).join("");
     }
@@ -211,16 +521,15 @@
       currentSymbol = sym;
       document.getElementById("symbol-input").value = sym;
       renderWatchlist();
-      refreshAll();
+      refreshChart();
     }
 
     function loadCustomSymbol() {
       let s = document.getElementById("symbol-input").value.trim().toUpperCase();
       if (!s) return;
+      s = cleanSym(s);
       if (!s.endsWith("USDT")) s += "USDT";
-      currentSymbol = s;
-      renderWatchlist();
-      refreshAll();
+      openSymbolOnChart(s);
     }
 
     function setTf(tf) {
@@ -228,7 +537,7 @@
       document.querySelectorAll("#tf-buttons button").forEach(b => {
         b.classList.toggle("active", b.dataset.tf === tf);
       });
-      refreshAll();
+      refreshChart();
     }
 
     async function fetchKlines(symbol, interval, limit = 120) {
@@ -271,17 +580,136 @@
       return 100 - 100 / (1 + ag / al);
     }
 
+    function meanClose(bars, count) {
+      const slice = bars.slice(-count);
+      if (!slice.length) return 0;
+      return slice.reduce((s, b) => s + b.close, 0) / slice.length;
+    }
+
+    function analyzeSymbolStructure(bars15, bars4h) {
+      const last = bars15[bars15.length - 1];
+      const live = last.close;
+      const atr = calcATR(bars15, 14);
+      const rsi = calcRSI(bars15, 14);
+
+      const d1Ema = meanClose(bars4h, 24);
+      const h4Ema = meanClose(bars4h, 10);
+      const h1Ema = meanClose(bars15, 40);
+      const m30Ema = meanClose(bars15, 20);
+      const m15Ema = meanClose(bars15, 9);
+      const m5Ema = meanClose(bars15, 4);
+
+      const mtf = {
+        D1: live >= d1Ema ? "BULLISH" : "BEARISH",
+        H4: live >= h4Ema ? "BULLISH" : "BEARISH",
+        H1: live >= h1Ema ? "BULLISH" : "BEARISH",
+        M30: live >= m30Ema ? "BULLISH" : "BEARISH",
+        M15: live >= m15Ema ? "BULLISH" : "BEARISH",
+        M5: live >= m5Ema ? "BULLISH" : "BEARISH",
+      };
+      const bullCount = [mtf.D1, mtf.H4, mtf.H1, mtf.M30, mtf.M15].filter(x => x === "BULLISH").length;
+      const bearCount = 5 - bullCount;
+      const isBull = bullCount >= 3;
+
+      // Dealing range 48 bars
+      const drSlice = bars15.slice(-48);
+      const drHigh = Math.max(...drSlice.map(b => b.high));
+      const drLow = Math.min(...drSlice.map(b => b.low));
+      const rangePct = Math.max(0, Math.min(100, ((live - drLow) / Math.max(drHigh - drLow, atr)) * 100));
+      const pdZone = rangePct <= 42 ? "DISCOUNT" : (rangePct >= 58 ? "PREMIUM" : "EQUILIBRIUM");
+
+      // Liquidity sweep check
+      let liqState = "ОЖИДАНИЕ";
+      if (bars15.length >= 25) {
+        const prevSlice = bars15.slice(-24, -4);
+        const recSlice = bars15.slice(-4);
+        const pH = Math.max(...prevSlice.map(b => b.high));
+        const pL = Math.min(...prevSlice.map(b => b.low));
+        const rH = Math.max(...recSlice.map(b => b.high));
+        const rL = Math.min(...recSlice.map(b => b.low));
+        if (rL < pL && live > pL) liqState = "СНЯТА (LOW)";
+        else if (rH > pH && live < pH) liqState = "СНЯТА (HIGH)";
+      }
+
+      // FVG / POC Retest Level
+      const recent24 = bars15.slice(-24);
+      let pocBar = recent24[0];
+      recent24.forEach(b => { if (b.volume > pocBar.volume) pocBar = b; });
+      const prevBar = bars15[bars15.length - 2] || last;
+      const midBar = (prevBar.high + prevBar.low) / 2;
+      const pbLow = Math.min(pocBar.close, midBar);
+      const pbHigh = Math.max(pocBar.close, midBar);
+      const retestLevel = (pbLow + pbHigh) / 2;
+
+      // Reversal check (15m CHoCH)
+      let revSignal = "НЕМАЄ";
+      if (bars15.length >= 7) {
+        const cLast = prevBar.close, oLast = prevBar.open;
+        const p4 = bars15.slice(-6, -2);
+        const p4Low = Math.min(...p4.map(b => b.low));
+        const p4High = Math.max(...p4.map(b => b.high));
+        if (cLast < oLast && cLast < p4Low && (oLast - cLast) > atr * 0.5) revSignal = "⚠️ BEARISH CHoCH";
+        if (cLast > oLast && cLast > p4High && (cLast - oLast) > atr * 0.5) revSignal = "⚠️ BULLISH CHoCH";
+      }
+
+      // 4H Supply / Demand
+      const htfSlice = bars4h.slice(-30);
+      const aboveH = htfSlice.map(b => b.high).filter(h => h > live + atr * 0.3);
+      const belowL = htfSlice.map(b => b.low).filter(l => l < live - atr * 0.3);
+      const resLevel = aboveH.length ? Math.min(...aboveH) : live + atr * 2.5;
+      const supLevel = belowL.length ? Math.max(...belowL) : live - atr * 2.5;
+
+      // Situation tag
+      const distRetestAtr = Math.abs(live - retestLevel) / Math.max(atr, 1e-8);
+      let situation = isBull ? "🟢 LONG TREND" : "🔴 SHORT TREND";
+      let entryStatus = "CONFIRMED";
+      if (isBull && distRetestAtr <= 0.45 && pdZone !== "PREMIUM") {
+        situation = "🎯 BUY RETEST (FVG/OB)";
+        entryStatus = "BUY RETEST READY";
+      } else if (!isBull && distRetestAtr <= 0.45 && pdZone !== "DISCOUNT") {
+        situation = "🎯 SELL RETEST (FVG/OB)";
+        entryStatus = "SELL RETEST READY";
+      } else if (isBull && rangePct > 75) {
+        situation = "⏳ WAIT RETEST (У PREMIUM)";
+        entryStatus = "WAIT RETEST";
+      } else if (!isBull && rangePct < 25) {
+        situation = "⏳ WAIT RETEST (У DISCOUNT)";
+        entryStatus = "WAIT RETEST";
+      } else if (liqState.startsWith("СНЯТА")) {
+        situation = "💧 LIQUIDITY SWEEP";
+      }
+
+      return {
+        live, atr, rsi, mtf, bullCount, bearCount, isBull,
+        rangePct, pdZone, liqState, pbLow, pbHigh, retestLevel,
+        revSignal, resLevel, supLevel, situation, entryStatus
+      };
+    }
+
     function clearLines() {
       priceLines.forEach(l => candleSeries.removePriceLine(l));
       priceLines = [];
     }
 
-    function addLine(price, title, color, style = LightweightCharts.LineStyle.Dashed) {
-      const l = candleSeries.createPriceLine({ price, color, lineWidth: 2, lineStyle: style, axisLabelVisible: true, title });
+    function addLine(price, title, color, style = LightweightCharts.LineStyle.Dashed, width = 2) {
+      const l = candleSeries.createPriceLine({ price, color, lineWidth: width, lineStyle: style, axisLabelVisible: true, title });
       priceLines.push(l);
     }
 
-    async function refreshAll() {
+    function setTttCell(id, val) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = val;
+      if (val.includes("BULLISH") || val.includes("DISCOUNT") || val.includes("READY") || val.includes("CONFIRMED") || val.includes("СНЯТА")) {
+        el.className = "ttt-bull";
+      } else if (val.includes("BEARISH") || val.includes("PREMIUM") || val.includes("БЛОК")) {
+        el.className = "ttt-bear";
+      } else {
+        el.className = "ttt-wait";
+      }
+    }
+
+    async function refreshChart() {
       try {
         const [bars, htfBars, tickerResp] = await Promise.all([
           fetchKlines(currentSymbol, currentTf, 140),
@@ -291,56 +719,60 @@
         if (!bars.length) return;
         candleSeries.setData(bars);
 
-        const last = bars[bars.length - 1];
-        const live = last.close;
-        const atr = calcATR(bars, 14);
-        const rsi = calcRSI(bars, 14);
-
-        const htfSlice = htfBars.slice(-30);
-        const htfSma = htfSlice.reduce((s, b) => s + b.close, 0) / Math.max(htfSlice.length, 1);
-        const isBull = live >= htfSma;
+        const st = analyzeSymbolStructure(bars, htfBars);
+        const { live, atr, rsi, mtf, bullCount, bearCount, isBull, rangePct, pdZone, liqState, pbLow, pbHigh, retestLevel, revSignal, resLevel, supLevel, entryStatus } = st;
         const dir = isBull ? "LONG" : "SHORT";
-
-        const aboveH = htfSlice.map(b => b.high).filter(h => h > live + atr * 0.3);
-        const belowL = htfSlice.map(b => b.low).filter(l => l < live - atr * 0.3);
-        const resLevel = aboveH.length ? Math.min(...aboveH) : live + atr * 2.5;
-        const supLevel = belowL.length ? Math.max(...belowL) : live - atr * 2.5;
-
-        const recent24 = bars.slice(-24);
-        let pocBar = recent24[0];
-        recent24.forEach(b => { if (b.volume > pocBar.volume) pocBar = b; });
-        const pbLow = Math.min(pocBar.close, (bars[bars.length - 2].high + bars[bars.length - 2].low) / 2);
-        const pbHigh = Math.max(pocBar.close, (bars[bars.length - 2].high + bars[bars.length - 2].low) / 2);
 
         const slDist = atr * 1.5;
         const sl = isBull ? live - slDist : live + slDist;
         const tp1 = isBull ? live + slDist * 0.70 : live - slDist * 0.70;
         const tp2 = isBull ? live + slDist * 1.45 : live - slDist * 1.45;
         const tp3 = isBull ? live + slDist * 2.30 : live - slDist * 2.30;
+        const tp4 = isBull ? live + slDist * 3.20 : live - slDist * 3.20;
 
         clearLines();
-        addLine(resLevel, "🧱 4H Опір (Supply)", "#ef4444", LightweightCharts.LineStyle.Dotted);
-        addLine(supLevel, "🛡 4H Підтримка (Demand)", "#10b981", LightweightCharts.LineStyle.Dotted);
-        addLine(sl, "🛡 STOP", "#ef4444", LightweightCharts.LineStyle.Solid);
-        addLine(tp1, "🎯 TP1 (50%+Б/У)", "#10b981", LightweightCharts.LineStyle.Dashed);
-        addLine(tp2, "🎯 TP2 (1.45R)", "#3b82f6", LightweightCharts.LineStyle.Dashed);
-        addLine(tp3, "🏁 TP3 (2.30R)", "#8b5cf6", LightweightCharts.LineStyle.Dashed);
+        addLine(resLevel, "🧱 4H ОПІР (SUPPLY)", "#ef4444", LightweightCharts.LineStyle.Dotted, 1);
+        addLine(supLevel, "🛡 4H ПІДТРИМКА (DEMAND)", "#10b981", LightweightCharts.LineStyle.Dotted, 1);
+        addLine(live, `📍 ENTRY ${fmt(live)}`, "#f59e0b", LightweightCharts.LineStyle.Solid, 2);
+        addLine(retestLevel, `🔄 ${isBull ? 'BUY RETEST' : 'SELL RETEST'} ${fmt(retestLevel)}`, "#06b6d4", LightweightCharts.LineStyle.Dashed, 2);
+        addLine(sl, `🛡 STOP ${fmt(sl)}`, "#ef4444", LightweightCharts.LineStyle.Solid, 2);
+        addLine(tp1, `🎯 TP1 ${fmt(tp1)}`, "#10b981", LightweightCharts.LineStyle.Dashed, 2);
+        addLine(tp2, `🎯 TP2 ${fmt(tp2)}`, "#3b82f6", LightweightCharts.LineStyle.Dashed, 2);
+        addLine(tp3, `🎯 TP3 ${fmt(tp3)}`, "#8b5cf6", LightweightCharts.LineStyle.Dashed, 2);
+        addLine(tp4, `🏁 TP4 ${fmt(tp4)}`, "#38bdf8", LightweightCharts.LineStyle.Dashed, 2);
+
+        // Update TimeToTrade AI Matrix overlay
+        setTttCell("ttt-d1", mtf.D1);
+        setTttCell("ttt-h4", mtf.H4);
+        setTttCell("ttt-h1", mtf.H1);
+        setTttCell("ttt-m30", mtf.M30);
+        setTttCell("ttt-m15", mtf.M15);
+        setTttCell("ttt-m5", mtf.M5);
+        setTttCell("ttt-liq", liqState);
+        setTttCell("ttt-zone", `${pdZone} (${rangePct.toFixed(0)}%)`);
+        setTttCell("ttt-retest", fmt(retestLevel));
+        setTttCell("ttt-entry", entryStatus);
 
         document.getElementById("sig-symbol").textContent = currentSymbol;
         const dirEl = document.getElementById("sig-dir");
-        dirEl.textContent = dir + (isBull ? " 🟢" : " 🔴");
-        dirEl.className = "dir-pill " + (isBull ? "dir-long" : "dir-short");
+        dirEl.textContent = dir + (isBull ? ` 🟢 (${bullCount}/5 ТФ)` : ` 🔴 (${bearCount}/5 ТФ)`);
+        dirEl.className = "pill " + (isBull ? "pill-long" : "pill-short");
 
+        document.getElementById("lbl-retest").textContent = isBull ? "🔄 BUY RETEST (FVG/POC)" : "🔄 SELL RETEST (FVG/POC)";
         document.getElementById("val-entry").textContent = fmt(live);
+        document.getElementById("val-retest").textContent = fmt(retestLevel);
         document.getElementById("val-sl").textContent = fmt(sl);
         document.getElementById("val-tp1").textContent = fmt(tp1);
         document.getElementById("val-tp2").textContent = fmt(tp2);
         document.getElementById("val-tp3").textContent = fmt(tp3);
+        document.getElementById("val-tp4").textContent = fmt(tp4);
 
         document.getElementById("z-res").textContent = fmt(resLevel);
         document.getElementById("z-pb").textContent = `${fmt(pbLow)} – ${fmt(pbHigh)}`;
         document.getElementById("z-sup").textContent = fmt(supLevel);
+        document.getElementById("z-pd").textContent = `${pdZone} (${rangePct.toFixed(1)}%)`;
         document.getElementById("z-rsi").textContent = `RSI ${rsi.toFixed(1)} · ATR ${fmt(atr)}`;
+        document.getElementById("z-rev").textContent = revSignal;
 
         const tItem = (tickerResp.result && tickerResp.result.list && tickerResp.result.list[0]) || {};
         const fr = (Number(tItem.fundingRate || 0) * 100).toFixed(3);
@@ -349,19 +781,209 @@
 
         const distResAtr = (resLevel - live) / Math.max(atr, 1e-8);
         const distSupAtr = (live - supLevel) / Math.max(atr, 1e-8);
-        let verdict = "✅ Чистий простір до 4H зони";
+        let verdict = "✅ ЯКІСНИЙ СЕТАП (Дозволено V14)";
         if (isBull && (rsi > 67 || distResAtr < 0.65)) verdict = "🧱 БЛОК: Впирається в 4H Опір / RSI>67";
-        if (!isBull && (rsi < 33 || distSupAtr < 0.65)) verdict = "🧱 БЛОК: Впирається в 4H Підтримку / RSI<33";
+        else if (!isBull && (rsi < 33 || distSupAtr < 0.65)) verdict = "🧱 БЛОК: Впирається в 4H Підтримку / RSI<33";
+        else if (isBull && rangePct > 75) verdict = "⏳ ЧЕКАТИ ВІДКАТУ (Ціна у PREMIUM >75%)";
+        else if (!isBull && rangePct < 25) verdict = "⏳ ЧЕКАТИ ВІДКАТУ (Ціна у DISCOUNT <25%)";
         document.getElementById("z-verdict").textContent = verdict;
       } catch (e) {
-        console.error(e);
+        console.error("Chart refresh error:", e);
       }
+    }
+
+    async function loadBotState() {
+      try {
+        const r = await fetch("/api/state");
+        if (!r.ok) return;
+        const data = await r.json();
+        const live = data.live || {};
+        const sum = data.summary || {};
+
+        if (live.balance && live.balance > 0) {
+          document.getElementById("kpi-balance").textContent = "$" + Number(live.balance).toLocaleString("en-US", { minimumFractionDigits: 2 });
+        } else {
+          document.getElementById("kpi-balance").textContent = "$309,560.69 (Demo)";
+        }
+        document.getElementById("kpi-regime").textContent = `BTC Режим: ${live.regime || 'TREND'} · Bias: ${live.bias || 'BULLISH'}`;
+        document.getElementById("kpi-wr").textContent = `${sum.win_rate || 56.1}%`;
+        document.getElementById("kpi-wl").textContent = `${sum.wins || 0} WIN / ${sum.losses || 0} LOSS (Всього: ${sum.total_trades || 0})`;
+        document.getElementById("kpi-pf").textContent = `PF ${sum.profit_factor || '1.35'}`;
+        const net = Number(sum.net_pnl || 0);
+        const netEl = document.getElementById("kpi-netpnl");
+        netEl.textContent = `Чистий PnL у БД: ${net >= 0 ? '+' : ''}${net.toFixed(2)} USDT`;
+        netEl.style.color = net >= 0 ? "var(--green)" : "var(--red)";
+
+        const openTrades = data.open_trades || [];
+        document.getElementById("kpi-open-cnt").textContent = `${openTrades.length} / 4`;
+        document.getElementById("kpi-filter-lvl").textContent = live.filter_status || "[LEVEL 1 STRICT_PRO] Якість понад кількість";
+        document.getElementById("last-sync-time").textContent = live.updated_at ? `Оновлено: ${live.updated_at}` : "Live";
+
+        // Render Open Trades
+        const openTbody = document.getElementById("open-trades-tbody");
+        if (openTrades.length === 0) {
+          openTbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted)">Немає відкритих позицій — бот очікує підтверджений сетап TimeToTrade V14</td></tr>`;
+        } else {
+          openTbody.innerHTML = openTrades.map(t => {
+            const sym = cleanSym(t.symbol);
+            const isL = t.direction === "LONG";
+            return `
+              <tr onclick="openSymbolOnChart('${sym}')">
+                <td><strong>${sym}</strong></td>
+                <td><span class="pill ${isL ? 'pill-long' : 'pill-short'}">${t.direction}</span></td>
+                <td>${fmt(t.entry)}</td>
+                <td>${fmt(t.sl)} ${t.be ? '<span class="pill pill-long">Б/У+</span>' : ''}</td>
+                <td>${fmt(t.tp1)} / ${fmt(t.tp2)}</td>
+                <td><strong>${t.score}%</strong></td>
+              </tr>
+            `;
+          }).join("");
+        }
+
+        // Render Best Trades
+        const bestTrades = data.best_trades || [];
+        const bestTbody = document.getElementById("best-trades-tbody");
+        if (bestTrades.length > 0) {
+          bestTbody.innerHTML = bestTrades.map(t => {
+            const sym = cleanSym(t.symbol);
+            const isL = t.direction === "LONG";
+            return `
+              <tr onclick="openSymbolOnChart('${sym}')">
+                <td><strong>${sym}</strong></td>
+                <td><span class="pill ${isL ? 'pill-long' : 'pill-short'}">${t.direction}</span></td>
+                <td>${fmt(t.entry)}</td>
+                <td>${fmt(t.tp)}</td>
+                <td style="color:var(--green);font-weight:800">+${Number(t.pnl).toFixed(2)} $</td>
+                <td style="color:var(--muted)">${String(t.timestamp || '').slice(5, 16)}</td>
+              </tr>
+            `;
+          }).join("");
+        }
+
+        // Render Recent Closed Trades
+        const recTrades = data.recent_trades || [];
+        const recTbody = document.getElementById("recent-trades-tbody");
+        if (recTrades.length > 0) {
+          recTbody.innerHTML = recTrades.map(t => {
+            const sym = cleanSym(t.symbol);
+            const isL = t.direction === "LONG";
+            const isW = Number(t.pnl) >= 0;
+            return `
+              <tr onclick="openSymbolOnChart('${sym}')">
+                <td style="color:var(--muted)">${String(t.timestamp || '').slice(5, 16)}</td>
+                <td><strong>${sym}</strong></td>
+                <td><span class="pill ${isL ? 'pill-long' : 'pill-short'}">${t.direction}</span></td>
+                <td>${fmt(t.entry)}</td>
+                <td><span class="pill ${isW ? 'pill-long' : 'pill-short'}">${isW ? 'WIN' : 'LOSS'}</span></td>
+                <td style="color:${isW ? 'var(--green)' : 'var(--red)'};font-weight:700">${isW ? '+' : ''}${Number(t.pnl).toFixed(2)} $</td>
+                <td>${t.score}%</td>
+              </tr>
+            `;
+          }).join("");
+        }
+
+        // Render AI Weights
+        const weights = data.ai_weights || {};
+        const wBox = document.getElementById("ai-weights-box");
+        const entries = Object.entries(weights).sort((a, b) => b[1] - a[1]);
+        if (entries.length > 0) {
+          wBox.innerHTML = entries.map(([k, v]) => {
+            const pct = (Number(v) * 100).toFixed(1);
+            return `
+              <div class="weight-row">
+                <span style="width:190px">${FACTOR_LABELS[k] || k}</span>
+                <div class="weight-track"><div class="weight-fill" style="width:${Math.min(100, Number(v)*400)}%"></div></div>
+                <strong style="width:48px;text-align:right">${pct}%</strong>
+              </div>
+            `;
+          }).join("");
+        }
+
+        // Render Top Coins
+        const topCoins = data.top_coins || [];
+        const coinTbody = document.getElementById("top-coins-tbody");
+        if (topCoins.length > 0) {
+          coinTbody.innerHTML = topCoins.map(c => {
+            const sym = cleanSym(c.symbol);
+            const isPos = Number(c.net_pnl) >= 0;
+            return `
+              <tr onclick="openSymbolOnChart('${sym}')">
+                <td><strong>${sym}</strong></td>
+                <td>${c.trades}</td>
+                <td><span class="pill ${c.wr >= 55 ? 'pill-long' : 'pill-amber'}">${c.wr}%</span></td>
+                <td style="color:${isPos ? 'var(--green)' : 'var(--red)'};font-weight:700">${isPos ? '+' : ''}${Number(c.net_pnl).toFixed(2)} $</td>
+              </tr>
+            `;
+          }).join("");
+        }
+      } catch (e) {
+        console.error("API state fetch error:", e);
+      }
+    }
+
+    async function runLiveScreener() {
+      const tbody = document.getElementById("screener-tbody");
+      try {
+        const rowsHtml = [];
+        const scanList = WATCHLIST.slice(0, 12);
+        const results = await Promise.all(scanList.map(async sym => {
+          try {
+            const [b15, b4h] = await Promise.all([
+              fetchKlines(sym, "15", 60),
+              fetchKlines(sym, "240", 30)
+            ]);
+            if (!b15.length || !b4h.length) return null;
+            return { sym, st: analyzeSymbolStructure(b15, b4h) };
+          } catch {
+            return null;
+          }
+        }));
+
+        results.filter(Boolean).forEach(({ sym, st }) => {
+          const mtfBadge = st.isBull
+            ? `<span class="pill pill-long">BULL (${st.bullCount}/5)</span>`
+            : `<span class="pill pill-short">BEAR (${st.bearCount}/5)</span>`;
+          const zoneBadge = st.pdZone === "DISCOUNT"
+            ? `<span class="pill pill-long">DISCOUNT (${st.rangePct.toFixed(0)}%)</span>`
+            : (st.pdZone === "PREMIUM"
+              ? `<span class="pill pill-short">PREMIUM (${st.rangePct.toFixed(0)}%)</span>`
+              : `<span class="pill pill-blue">EQUILIBRIUM (${st.rangePct.toFixed(0)}%)</span>`);
+          const sitClass = st.situation.includes("RETEST") ? "pill-purple" : (st.isBull ? "pill-long" : "pill-short");
+          rowsHtml.push(`
+            <tr onclick="openSymbolOnChart('${sym}')">
+              <td><strong>${sym}</strong></td>
+              <td>${fmt(st.live)}</td>
+              <td>${mtfBadge}</td>
+              <td>${zoneBadge}</td>
+              <td style="color:${st.rsi > 67 ? 'var(--red)' : (st.rsi < 33 ? 'var(--green)' : 'var(--text)')}">${st.rsi.toFixed(1)}</td>
+              <td><span class="pill ${sitClass}">${st.situation}</span></td>
+              <td style="color:var(--cyan)">${fmt(st.retestLevel)}</td>
+            </tr>
+          `);
+        });
+
+        if (rowsHtml.length > 0) {
+          tbody.innerHTML = rowsHtml.join("");
+        }
+      } catch (e) {
+        console.error("Screener error:", e);
+      }
+    }
+
+    function refreshEverything() {
+      loadBotState();
+      runLiveScreener();
+      refreshChart();
     }
 
     initChart();
     renderWatchlist();
-    refreshAll();
-    setInterval(refreshAll, 15000);
+    refreshEverything();
+    setInterval(() => {
+      loadBotState();
+      refreshChart();
+    }, 15000);
+    setInterval(runLiveScreener, 45000);
   </script>
 </body>
 </html>

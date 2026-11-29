@@ -95,13 +95,25 @@ def _zones_block(data: dict) -> str:
     rz = zones.get("res_zone")
     sz = zones.get("sup_zone")
     rsi = zones.get("rsi")
+    pd_zone = zones.get("pd_zone", "")
+    range_pct = zones.get("range_pct")
+    mtf = zones.get("mtf_matrix") or {}
+    liq = zones.get("liq_state", "")
     deriv = data.get("derivatives") or {}
     fr = deriv.get("funding_pct", 0.0)
     oi = deriv.get("open_interest_usd", 0.0)
 
-    lines = ["<b>🗺 КЛЮЧОВІ РІВНІ ТА ЗОНИ РИНКУ (4H / 15m):</b>", "<blockquote>"]
+    lines = ["<b>🗺 КЛЮЧОВІ РІВНІ ТА ПІДТВЕРДЖЕННЯ (TimeToTrade + IQTrend):</b>", "<blockquote>"]
+    if mtf:
+        mtf_str = " · ".join(
+            f"{tf}:{'🟢' if st=='BULLISH' else '🔴'}" for tf, st in mtf.items()
+        )
+        lines.append(f"🧭 <b>Структура MTF:</b> {mtf_str}")
+    if pd_zone:
+        pct_str = f" ({range_pct}%)" if range_pct is not None else ""
+        lines.append(f"📐 <b>Зона діапазону:</b> <b>{pd_zone}</b>{pct_str}  ·  💧 Лікв: <b>{liq or 'ОЖИДАНИЕ'}</b>")
     if pb:
-        lines.append(f"🔄 <b>Відкат (POC/FVG):</b> <code>{format_price(pb[0])}</code> – <code>{format_price(pb[1])}</code>")
+        lines.append(f"🔄 <b>Ретест (POC/FVG):</b> <code>{format_price(pb[0])}</code> – <code>{format_price(pb[1])}</code>")
     if rz:
         lines.append(f"🧱 <b>Опір 4H (Supply):</b> <code>{format_price(rz[0])}</code> – <code>{format_price(rz[1])}</code> {zones.get('res_stars', '⭐')}")
     if sz:

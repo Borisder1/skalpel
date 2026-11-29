@@ -39,8 +39,144 @@ from logging_config import setup_file_logging
 
 LOG_FILE = setup_file_logging("bot")
 
+GLOBAL_LIVE_STATE = {
+    "balance": 0.0,
+    "free_margin": 0.0,
+    "regime": "UNKNOWN",
+    "bias": "NEUTRAL",
+    "filter_status": "",
+    "open_positions": [],
+    "updated_at": "",
+}
+
+
+def build_api_state_payload() -> dict:
+    """Формує легкий JSON-стан бота для Головної Сторінки Веб-Терміналу (0 МБ зайвої RAM)."""
+    payload = {
+        "live": GLOBAL_LIVE_STATE,
+        "summary": {"total_trades": 0, "wins": 0, "losses": 0, "win_rate": 0.0, "profit_factor": 0.0, "net_pnl": 0.0},
+        "best_trades": [],
+        "recent_trades": [],
+        "open_trades": [],
+        "top_coins": [],
+        "ai_weights": {},
+    }
+    try:
+        from db_logger import get_db_conn
+        with get_db_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) as total,
+                       SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) as wins,
+                       SUM(CASE WHEN pnl <= 0 THEN 1 ELSE 0 END) as losses,
+                       SUM(CASE WHEN pnl > 0 THEN pnl ELSE 0 END) as gross_win,
+                       SUM(CASE WHEN pnl < 0 THEN ABS(pnl) ELSE 0 END) as gross_loss,
+                       SUM(pnl) as net_pnl
+                FROM trades
+                WHERE status IN ('WIN', 'LOSS')
+                """
+            ).fetchone()
+            if row and row[0]:
+                total = int(row[0] or 0)
+                wins = int(row[1] or 0)
+                losses = int(row[2] or 0)
+                gw = float(row[3] or 0.0)
+                gl = float(row[4] or 0.0)
+                net = float(row[5] or 0.0)
+                payload["summary"] = {
+                    "total_trades": total,
+                    "wins": wins,
+                    "losses": losses,
+                    "win_rate": round((wins / total * 100.0) if total > 0 else 0.0, 1),
+                    "profit_factor": round((gw / gl) if gl > 0 else (9.99 if gw > 0 else 0.0), 2),
+                    "net_pnl": round(net, 2),
+                }
+
+            best_rows = conn.execute(
+                """
+                SELECT symbol, direction, entry_price, stop_loss, take_profit_2, pnl, status, timestamp, quant_score
+                FROM trades
+                WHERE status IN ('WIN', 'LOSS') AND pnl > 0
+                ORDER BY pnl DESC LIMIT 10
+                """
+            ).fetchall()
+            payload["best_trades"] = [
+                {
+                    "symbol": r[0], "direction": r[1], "entry": float(r[2] or 0),
+                    "sl": float(r[3] or 0), "tp": float(r[4] or 0), "pnl": round(float(r[5] or 0), 2),
+                    "status": r[6], "timestamp": r[7], "score": round(float(r[8] or 0.72) * 100, 0),
+                }
+                for r in best_rows
+            ]
+
+            rec_rows = conn.execute(
+                """
+                SELECT symbol, direction, entry_price, stop_loss, take_profit_2, pnl, status, timestamp, quant_score
+                FROM trades
+                WHERE status IN ('WIN', 'LOSS')
+                ORDER BY id DESC LIMIT 25
+                """
+            ).fetchall()
+            payload["recent_trades"] = [
+                {
+                    "symbol": r[0], "direction": r[1], "entry": float(r[2] or 0),
+                    "sl": float(r[3] or 0), "tp": float(r[4] or 0), "pnl": round(float(r[5] or 0), 2),
+                    "status": r[6], "timestamp": r[7], "score": round(float(r[8] or 0.72) * 100, 0),
+                }
+                for r in rec_rows
+            ]
+
+            open_rows = conn.execute(
+                """
+                SELECT symbol, direction, entry_price, stop_loss, take_profit_1, take_profit_2, status, timestamp, quant_score, breakeven_activated
+                FROM trades
+                WHERE status = 'OPEN'
+                ORDER BY id DESC LIMIT 15
+                """
+            ).fetchall()
+            payload["open_trades"] = [
+                {
+                    "symbol": r[0], "direction": r[1], "entry": float(r[2] or 0),
+                    "sl": float(r[3] or 0), "tp1": float(r[4] or 0), "tp2": float(r[5] or 0),
+                    "status": r[6], "timestamp": r[7], "score": round(float(r[8] or 0.72) * 100, 0),
+                    "be": int(r[9] or 0),
+                }
+                for r in open_rows
+            ]
+
+            coin_rows = conn.execute(
+                """
+                SELECT symbol, COUNT(*) as cnt,
+                       SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) as w,
+                       SUM(pnl) as net
+                FROM trades
+                WHERE status IN ('WIN', 'LOSS')
+                GROUP BY symbol
+                HAVING cnt >= 2
+                ORDER BY net DESC LIMIT 12
+                """
+            ).fetchall()
+            payload["top_coins"] = [
+                {
+                    "symbol": r[0], "trades": int(r[1]), "wins": int(r[2] or 0),
+                    "wr": round((int(r[2] or 0) / int(r[1]) * 100.0), 1),
+                    "net_pnl": round(float(r[3] or 0.0), 2),
+                }
+                for r in coin_rows
+            ]
+    except Exception as e_api:
+        payload["error"] = str(e_api)
+
+    try:
+        from quant_engine import _load_weights
+        payload["ai_weights"] = _load_weights()
+    except Exception:
+        pass
+    return payload
+
+
 def start_health_server():
-    """Фоновий HTTP-сервер для проходження health check на Render."""
+    """Фоновий HTTP-сервер для проходження health check на Render та роздачі Веб-Терміналу і /api/state."""
     port = int(os.environ.get("PORT", 10000))
     
     class HealthHandler(http.server.SimpleHTTPRequestHandler):
@@ -50,11 +186,19 @@ def start_health_server():
                 self.send_header("Content-type", "text/plain")
                 self.end_headers()
                 self.wfile.write(b"OK")
+            elif self.path.startswith("/api/state"):
+                data = build_api_state_payload()
+                body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-type", "application/json; charset=utf-8")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(body)
             elif self.path.startswith("/") or self.path.startswith("/terminal"):
                 term_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_terminal.html")
                 if os.path.exists(term_path):
                     self.send_response(200)
-                    self.send_header("Content-type", "text/html")
+                    self.send_header("Content-type", "text/html; charset=utf-8")
                     self.end_headers()
                     with open(term_path, "rb") as tf:
                         self.wfile.write(tf.read())
@@ -74,7 +218,7 @@ def start_health_server():
         try:
             socketserver.TCPServer.allow_reuse_address = True
             with socketserver.TCPServer(("", port), HealthHandler) as httpd:
-                print(f"[{datetime.now()}] 🏥 Health-сервер запущено на порту {port}")
+                print(f"[{datetime.now()}] 🏥 Health & Web Terminal сервер запущено на порту {port}")
                 httpd.serve_forever()
         except Exception as e:
             print(f"[{datetime.now()}] ⚠️ Не вдалося запустити Health-сервер: {e}")
@@ -939,6 +1083,28 @@ def manage_active_positions(exchange, positions: list, config: dict) -> list:
                         # Жорсткий ліміт 12 годин для застарілих позицій
                         should_close = True
                         close_reason = f"макс. таймаут {age_seconds/3600:.1f} год (PnL: {unrealized_pnl:+.2f} USDT)"
+
+                # V14 Reversal Protection (Захист від розвороту ринку проти позиції):
+                # Якщо позиція в просадці (<= -90$) понад 30 хв і на 15m відбувся підтверджений злам структури (CHoCH) проти нас —
+                # закриваємо достроково, не чекаючи повного стопа -250$..-400$!
+                if not should_close and unrealized_pnl <= -90.0 and (age_seconds is None or age_seconds >= 1800):
+                    try:
+                        from async_scanner import fetch_klines_rest
+                        rev_raw = fetch_klines_rest(symbol, "15m", 10)
+                        if rev_raw and len(rev_raw) >= 6:
+                            c_last = float(rev_raw[-2][4])
+                            o_last = float(rev_raw[-2][1])
+                            prev_lows = min(float(x[3]) for x in rev_raw[-6:-2])
+                            prev_highs = max(float(x[2]) for x in rev_raw[-6:-2])
+                            is_long_pos = side in {"buy", "long"}
+                            if is_long_pos and c_last < o_last and c_last < prev_lows:
+                                should_close = True
+                                close_reason = f"🔄 Розворот ринку 15m (BEARISH CHoCH пробив {prev_lows:.4f}) — ранній захист депозиту ({unrealized_pnl:+.2f} USDT)"
+                            elif (not is_long_pos) and c_last > o_last and c_last > prev_highs:
+                                should_close = True
+                                close_reason = f"🔄 Розворот ринку 15m (BULLISH CHoCH пробив {prev_highs:.4f}) — ранній захист депозиту ({unrealized_pnl:+.2f} USDT)"
+                    except Exception:
+                        pass
             
             if should_close:
                 close_side = "sell" if side in {"buy", "long"} else "buy"
@@ -1910,19 +2076,34 @@ def run_bot():
                             last_setup_bars[symbol] = birth_bar.timestamp
                             continue
 
-                        # V13: Розрахунок ключових зон 4H/15m (Підтримка, Опір, Зона відкату POC/FVG, RSI-14)
+                        # V13/V14: Розрахунок ключових зон 4H/15m + Матриця TimeToTrade AI (MTF, Premium/Discount, Retest)
                         key_zones = calc_key_zones(df, htf_df, live_price, atr_v)
                         rsi_now = float(key_zones.get("rsi", 50.0))
                         dist_res = float(key_zones.get("dist_to_res_atr", 5.0))
                         dist_sup = float(key_zones.get("dist_to_sup_atr", 5.0))
+                        pd_zone = str(key_zones.get("pd_zone", "EQUILIBRIUM"))
+                        range_pct = float(key_zones.get("range_pct", 50.0))
+                        mtf_bull = int(key_zones.get("mtf_bull_count", 3))
+                        mtf_bear = int(key_zones.get("mtf_bear_count", 3))
+                        rev_sig = str(key_zones.get("reversal_signal", "NONE"))
 
-                        # Захист від входу "в стіну" 4H рівня або на перекупленості/перепроданості (усуває серії стопів!)
+                        # 1. Захист від входу "в стіну" 4H рівня або на перекупленості/перепроданості
                         if direction == "LONG" and (rsi_now > 67.0 or dist_res < 0.65):
                             print(f"[{datetime.now()}] 🧱 Пропускаємо {symbol} LONG: впирається в 4H Опір ({dist_res:.2f} ATR) або перекуплений RSI={rsi_now:.1f}")
                             last_setup_bars[symbol] = birth_bar.timestamp
                             continue
                         if direction == "SHORT" and (rsi_now < 33.0 or dist_sup < 0.65):
                             print(f"[{datetime.now()}] 🧱 Пропускаємо {symbol} SHORT: впирається в 4H Підтримку ({dist_sup:.2f} ATR) або перепроданий RSI={rsi_now:.1f}")
+                            last_setup_bars[symbol] = birth_bar.timestamp
+                            continue
+
+                        # 2. V14 TimeToTrade AI: Фільтр Зони (Premium/Discount) + MTF Конфлюенція (мінімум 3 з 5 ТФ) + Захист від розвороту
+                        if direction == "LONG" and (range_pct > 75.0 or mtf_bull < 3 or rev_sig == "BEARISH_CHOCH"):
+                            print(f"[{datetime.now()}] 🧭 Пропускаємо {symbol} LONG (Якість TimeToTrade): Зона={pd_zone} ({range_pct:.0f}%), MTF Bull={mtf_bull}/5, Reversal={rev_sig}")
+                            last_setup_bars[symbol] = birth_bar.timestamp
+                            continue
+                        if direction == "SHORT" and (range_pct < 25.0 or mtf_bear < 3 or rev_sig == "BULLISH_CHOCH"):
+                            print(f"[{datetime.now()}] 🧭 Пропускаємо {symbol} SHORT (Якість TimeToTrade): Зона={pd_zone} ({range_pct:.0f}%), MTF Bear={mtf_bear}/5, Reversal={rev_sig}")
                             last_setup_bars[symbol] = birth_bar.timestamp
                             continue
 
@@ -2030,6 +2211,7 @@ def run_bot():
                             is_impulse_bull=is_impulse_bull_v,
                             is_impulse_bear=is_impulse_bear_v,
                             symbol=symbol,
+                            key_zones=key_zones,
                         )
                         
                         conf = quant_res["score"]
@@ -2272,17 +2454,22 @@ def run_bot():
         else:
             dry_cycles_without_setups = 0
 
-        ladder_result = filter_manager.report_cycle(setups_found=cycle_setups)
+        ladder_result = filter_manager.report_cycle(setups_found=cycle_setups, btc_regime=regime_name if 'regime_name' in locals() else "UNKNOWN")
         if ladder_result["changed"]:
             old = AdaptiveFilterManager.LADDER[ladder_result["old_level"]]["label"]
             new = AdaptiveFilterManager.LADDER[ladder_result["new_level"]]["label"]
             if ladder_result["new_level"] > ladder_result["old_level"]:
-                print(f"[{datetime.now()}] 📉 ФІЛЬТРИ ЗНИЖЕНО: {old} → {new} (dry streak досяг ліміту)")
+                print(f"[{datetime.now()}] 📉 ФІЛЬТРИ АДАПТОВАНО: {old} → {new} (пошук якісних сетапів)")
             else:
-                print(f"[{datetime.now()}] 📈 ФІЛЬТРИ ПІДВИЩЕНО: {old} → {new} (стратегія знову працює)")
-        if ladder_result["is_diagnostic"]:
-            print(f"[{datetime.now()}] 🔬 DIAGNOSTIC MODE: ринок без чіткої структури. Збір даних без торгівлі.")
-            # TODO: Тимчасово вимкнено через нестабільність AI API (504/timeout/None).
+                print(f"[{datetime.now()}] 📈 ФІЛЬТРИ ПІДВИЩЕНО: {old} → {new} (висока активність ринку)")
+
+        try:
+            GLOBAL_LIVE_STATE["balance"] = round(float(equity_now), 2)
+            GLOBAL_LIVE_STATE["regime"] = regime_name if 'regime_name' in locals() else "TREND"
+            GLOBAL_LIVE_STATE["bias"] = _direction_bias if '_direction_bias' in locals() else "NEUTRAL"
+            GLOBAL_LIVE_STATE["filter_status"] = filter_manager.get_status()
+            GLOBAL_LIVE_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
             pass
 
         print(

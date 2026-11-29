@@ -136,9 +136,11 @@ def calc_sma(arr: np.ndarray, period: int) -> np.ndarray:
     return result
 
 
-def calc_htf_trend(df: pd.DataFrame, htf_df: pd.DataFrame, sma_period: int = 50) -> np.ndarray:
+def calc_htf_trend(df: pd.DataFrame, htf_df: pd.DataFrame, sma_period: int = 20) -> np.ndarray:
     htf_close = htf_df["close"].values
-    htf_sma = calc_sma(htf_close, sma_period)
+    eff_period = min(sma_period, max(5, len(htf_close) // 2))
+    htf_sma = calc_sma(htf_close, eff_period)
+    htf_ema_fast = calc_sma(htf_close, min(9, max(3, eff_period // 2)))
     htf_ts = htf_df["timestamp"].values
 
     ltf_ts = df["timestamp"].values
@@ -152,9 +154,12 @@ def calc_htf_trend(df: pd.DataFrame, htf_df: pd.DataFrame, sma_period: int = 50)
         while htf_idx + 1 < len(htf_ts) and htf_ts[htf_idx + 1] <= ts:
             htf_idx += 1
         if not np.isnan(htf_sma[htf_idx]):
-            if htf_close[htf_idx] > htf_sma[htf_idx]:
+            c_val = htf_close[htf_idx]
+            s_val = htf_sma[htf_idx]
+            f_val = htf_ema_fast[htf_idx] if not np.isnan(htf_ema_fast[htf_idx]) else c_val
+            if c_val > s_val or (c_val > s_val * 0.997 and f_val > s_val):
                 current_trend = 1
-            elif htf_close[htf_idx] < htf_sma[htf_idx]:
+            elif c_val < s_val or (c_val < s_val * 1.003 and f_val < s_val):
                 current_trend = -1
             else:
                 current_trend = 0
@@ -234,7 +239,7 @@ def analyze(
     atr_arr = calc_atr(df, atr_len)
     atr_base_arr = calc_sma(atr_arr, 20)
     vol_ma_arr = calc_sma(v, 20)
-    htf_trend_arr = calc_htf_trend(df, htf_df, sma_period=50)
+    htf_trend_arr = calc_htf_trend(df, htf_df, sma_period=20)
     sessions_arr = calc_sessions(df)
     poc_arr = calc_poc_simple(c, v, poc_lookback)
     pivot_highs = calc_pivot_high(h, swing_len)
