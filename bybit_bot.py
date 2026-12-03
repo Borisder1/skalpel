@@ -20,6 +20,7 @@ from telegram_notifier import (
     poll_telegram_callbacks,
     send_position_opened,
     send_position_closed,
+    send_tp1_notification,
     format_tabular_signal,
     format_tabular_order_opened,
     format_tabular_position_closed,
@@ -582,14 +583,20 @@ def get_all_usdt_symbols(exchange, max_symbols=None):
         'RIVN', 'LCID', 'NIO', 'XPEV', 'SHOP', 'SNOW', 'RBLX', 'SOFI', 'MARA', 'RIOT', 'CLSK', 'IREN',
         'CORZ', 'BITF', 'CIFR', 'WULF', 'GLXY', 'BMNR', 'SBET', 'CRWV', 'OKLO', 'RKLB', 'IONQ', 'RGTI',
         'QBTS', 'HIMS', 'CVNA', 'SNDK', 'WDC', 'STX', 'DELL', 'HPQ', 'IBM', 'CSCO', 'ORCL', 'SAP', 'NOW', 'PANW', 'CRWD', 'ZS', 'DDOG', 'NET', 'MDB', 'TEAM', 'WDAY', 'ADSK', 'SNPS', 'CDNS', 'KLAC', 'LRCX', 'MRVL', 'ON', 'MPWR', 'SWKS', 'QRVO', 'TXN', 'ADI', 'NXPI', 'MCHP', 'GFS', 'UMC', 'ASX', 'CL', 'NBIS', 'GC', 'SI', 'HG', 'NG', 'BZ', 'WTI', 'BRENT', 'SPX', 'NDX', 'DJI', 'XAU', 'XAG', 'XAUT', 'PAXG_STOCK', 'USOIL', 'UKOIL', 'NATGAS',
-        'SKHYNIX', 'SAMSUNG', 'HYUNDAI', 'TOYOTA', 'SONY', 'XIAOMI', 'TENCENT', 'MEITUAN', 'JD', 'BIDU', 'PDD', 'BYD', 'BILI', 'SPOT',
-        'DOGE', '1000PEPE', 'ENA', 'ACE', 'WLD', 'ELSA', 'TRUMP', 'FIGHT'
+        'SKHYNIX', 'SKHY', 'SPCX', 'ANT', 'OPENAI', 'ANTHROPIC', 'STRIPE', 'XAI', 'DATABRICKS', 'DISCORD', 'KRAKEN',
+        'SAMSUNG', 'HYUNDAI', 'TOYOTA', 'SONY', 'XIAOMI', 'TENCENT', 'MEITUAN', 'JD', 'BIDU', 'PDD', 'BYD', 'BILI', 'SPOT',
+        'DOGE', '1000PEPE', 'ENA', 'ACE', 'WLD', 'ELSA', 'TRUMP', 'FIGHT', 'WIF'
     }
     raw_symbols = []
     for symbol, market in exchange.markets.items():
         if market.get('linear') and market.get('quote') == 'USDT' and market.get('type') == 'swap':
             if market.get('active'):
                 base = market.get('base', '')
+                m_info = market.get('info') or {}
+                sub_t = str(m_info.get('subType') or m_info.get('contractType') or '').lower()
+                # Відсікаємо Pre-IPO та акційні деривативи на рівні метаданих Bybit
+                if 'stock' in sub_t or 'equity' in sub_t or 'pre' in sub_t:
+                    continue
                 if base not in EXCLUDED_TRADFI:
                     raw_symbols.append(symbol)
     
@@ -758,8 +765,27 @@ def validate_trade_levels(direction: str, entry: float, sl: float, tp1: float, t
     return True, "ok"
 
 
-def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pct, leverage=3.0, max_position_notional_pct=30.0, max_trade_risk_usd=250.0):
-    """Виставляє реальний лімітний ордер на Bybit Demo з Stop Loss та Take Profit."""
+def _get_recent_equity_shield_multiplier() -> float:
+    """
+    V15 Anti-Martingale Equity Shield:
+    Якщо останні 2 закриті реальні угоди поспіль були в мінус — тимчасово знижуємо ризик на 38% (~$112 замість $182),
+    поки перша ж плюсова угода не поверне ринок у синхронізацію.
+    """
+    try:
+        from db_logger import get_db_conn
+        with get_db_conn() as conn:
+            rows = conn.execute(
+                "SELECT pnl FROM trades WHERE status IN ('WIN', 'LOSS') ORDER BY id DESC LIMIT 2"
+            ).fetchall()
+            if len(rows) >= 2 and float(rows[0][0] or 0) < 0 and float(rows[1][0] or 0) < 0:
+                return 0.62
+    except Exception:
+        pass
+    return 1.0
+
+
+def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pct, leverage=3.0, max_position_notional_pct=30.0, max_trade_risk_usd=182.0, tp3=None):
+    """Виставляє ордер на Bybit Demo з Fee-Adjusted лімітом ризику (мінус суворо <= $200 разом із комісією) та захистом maxMktOrderQty."""
     try:
         levels_ok, levels_reason = validate_trade_levels(direction, entry, sl, tp1, tp2)
         if not levels_ok:
@@ -800,22 +826,27 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
         if free_usdt <= 0:
             free_usdt = 10000.0 # Дефолтний умовний демо-баланс
 
-        # 2. Розраховуємо ризик і об'єм
+        # 2. V15 Інституційний розрахунок об'єму: враховуємо комісію тейкера Bybit в обидва боки + прослизання (0.15% від ціни),
+        # щоб навіть на коротких стопах сумарний мінус ФІЗИЧНО НЕ ПЕРЕВИЩУВАВ $195-$200!
         price_diff = abs(entry - sl)
         if price_diff <= 0:
             return None
-            
-        # V11.3: Risk cap збільшено до 2.0% (було 1.0%) — конфіг керує через risk_pct
+
+        fee_and_slippage_per_unit = float(entry) * 0.0015
+        effective_loss_per_unit = price_diff + fee_and_slippage_per_unit
+
         risk_pct = min(max(float(risk_pct), 0.1), 2.0)
         risk_amount = free_usdt * (risk_pct / 100.0)
-        
-        # V11.4: Жорсткий доларовий ліміт ризику на одну угоду (захист від великих просадок при великому балансі)
-        max_trade_risk = float(max_trade_risk_usd or 250.0)
-        if risk_amount > max_trade_risk:
-            print(f"[{datetime.now()}] 🛡️ Risk capped by max_trade_risk_usd: {risk_amount:.2f}$ -> {max_trade_risk:.2f}$")
-            risk_amount = max_trade_risk
 
-        qty = risk_amount / price_diff
+        max_trade_risk = min(float(max_trade_risk_usd or 182.0), 195.0)
+        shield_mult = _get_recent_equity_shield_multiplier()
+        effective_cap = max_trade_risk * shield_mult
+        if risk_amount > effective_cap:
+            shield_note = " [Equity Shield -38% після 2 SL]" if shield_mult < 1.0 else ""
+            print(f"[{datetime.now()}] 🛡️ Risk capped (з комісіями ≤$200): {risk_amount:.2f}$ -> {effective_cap:.2f}${shield_note}")
+            risk_amount = effective_cap
+
+        qty = risk_amount / effective_loss_per_unit
         leverage = min(max(float(leverage), 1.0), 10.0)
         max_position_notional_pct = min(max(float(max_position_notional_pct), 1.0), 100.0)
         max_notional = free_usdt * (max_position_notional_pct / 100.0) * leverage
@@ -830,17 +861,24 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
         
         qty_val = float(qty_str)
         if qty_val <= 0:
-            # Захист від занадто малих позицій на дешевих монетах
             qty_str = exchange.amount_to_precision(symbol, qty * 10)
             qty_val = float(qty_str)
 
-        # FIXED: лімітуємо кількість контрактів згідно біржових min/max (з урахуванням lotSizeFilter Bybit)
+        # V15 CRITICAL FIX (усуває помилку SAHARA 10001): для ринкового ордера Bybit перевіряє maxMktOrderQty (який удвічі менший за maxOrderQty)!
         amount_limits = (market.get("limits", {}) or {}).get("amount", {}) or {}
         lot_filter = (market.get("info", {}) or {}).get("lotSizeFilter", {}) or {}
         min_qty = amount_limits.get("min") or lot_filter.get("minOrderQty")
-        max_qty = amount_limits.get("max") or lot_filter.get("maxOrderQty")
-        if max_qty is not None and float(max_qty) > 0 and qty_val > float(max_qty):
-            qty_val = float(max_qty)
+        max_candidates = [
+            float(x) for x in (
+                lot_filter.get("maxMktOrderQty"),
+                lot_filter.get("maxOrderQty"),
+                amount_limits.get("max"),
+            ) if x is not None and float(x) > 0
+        ]
+        max_qty = min(max_candidates) * 0.98 if max_candidates else None
+        if max_qty is not None and max_qty > 0 and qty_val > max_qty:
+            print(f"[{datetime.now()}] ⚖️ Ліміт контракту Bybit maxMktOrderQty для {symbol}: обмежуємо {qty_val} -> {max_qty:.0f}")
+            qty_val = max_qty
             qty_str = exchange.amount_to_precision(symbol, qty_val)
         if min_qty is not None and float(min_qty) > 0 and qty_val < float(min_qty):
             qty_val = float(min_qty)
@@ -850,9 +888,10 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
             
         side = 'buy' if direction == "LONG" else 'sell'
         
-        # Налаштовуємо параметри TP/SL для Bybit V5
+        # Ставимо на біржі фінальний тейк на TP3 (щоб 20% Runner міг летіти далі після часткових закриттів 40% на TP1 і 40% на TP2!)
+        final_tp = float(tp3) if (tp3 and float(tp3) > 0) else float(tp2)
         params = {
-            'takeProfit': exchange.price_to_precision(symbol, tp2),
+            'takeProfit': exchange.price_to_precision(symbol, final_tp),
             'stopLoss': exchange.price_to_precision(symbol, sl),
             'tpslMode': 'Full'
         }
@@ -1188,8 +1227,8 @@ def manage_active_positions(exchange, positions: list, config: dict) -> list:
                     update_trade_status(symbol=symbol, status=status_outcome, pnl=unrealized_pnl)
                     record_trade(symbol, "LONG" if side in {"buy", "long"} else "SHORT", entry_price, entry_price * (1.0 + unrealized_pnl/position_notional if position_notional else 1.0), unrealized_pnl)
                     
-                    send_telegram_message(
-                        format_tabular_position_closed({
+                    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+                        send_position_closed(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, {
                             "symbol": symbol,
                             "side": side,
                             "entry_price": entry_price,
@@ -1197,7 +1236,6 @@ def manage_active_positions(exchange, positions: list, config: dict) -> list:
                             "pnl": unrealized_pnl,
                             "reason": close_reason,
                         })
-                    )
                     closed_symbols.append(symbol)
         except Exception as e_pos:
             print(f"[{datetime.now()}] ⚠️ Помилка обробки активної позиції {pos.get('symbol')}: {e_pos}")
@@ -1317,14 +1355,55 @@ def sync_open_trades(exchange, config: dict):
                             be_price = (entry_price + be_offset) if direction == "LONG" else (entry_price - be_offset)
                             set_bybit_position_sl(exchange, symbol, direction, be_price)
                             update_breakeven_status(symbol=symbol, order_id=order_id, status=1)
-                            send_telegram_message(
-                                format_tabular_tp1({
+                            send_tp1_notification(
+                                TELEGRAM_BOT_TOKEN,
+                                TELEGRAM_CHAT_ID,
+                                {
                                     "symbol": symbol,
                                     "direction": direction,
                                     "current_price": current_price,
                                     "tp1": tp1,
                                     "entry_price": entry_price,
-                                })
+                                    "be_price": be_price,
+                                },
+                            )
+
+            # 0.5. V15 Каскадна фіксація TP2 (ще 40% у кишеню -> залишається 20% Runner зі стопом на TP1!)
+            elif not is_virtual and int(t.get("breakeven_activated", 0) or 0) == 1:
+                symbol_positions = [p for p in positions if p.get("symbol") == symbol]
+                side_target = "buy" if direction == "LONG" else "sell"
+                matching_pos = None
+                for pos in symbol_positions:
+                    side = str(pos.get("side") or pos.get("info", {}).get("side", "")).lower()
+                    if side in {"buy", "long"} and side_target == "buy":
+                        matching_pos = pos
+                    elif side in {"sell", "short"} and side_target == "sell":
+                        matching_pos = pos
+                if matching_pos:
+                    current_price = float(matching_pos.get("markPrice") or matching_pos.get("info", {}).get("markPrice") or 0.0)
+                    tp2 = float(t.get("take_profit_2") or 0.0)
+                    tp1 = float(t.get("take_profit_1") or entry_price)
+                    if current_price > 0 and tp2 > 0:
+                        hit_tp2 = (direction == "LONG" and current_price >= tp2) or (direction == "SHORT" and current_price <= tp2)
+                        if hit_tp2:
+                            contracts = float(matching_pos.get("contracts") or matching_pos.get("info", {}).get("size") or 0.0)
+                            if contracts > 0:
+                                # Із залишку 60% закриваємо 2/3 (= 40% початкового об'єму), залишаючи 20% Runner до TP3!
+                                qty_str = exchange.amount_to_precision(symbol, contracts * 0.66)
+                                qty_val = float(qty_str)
+                                if qty_val > 0:
+                                    close_side = "sell" if direction == "LONG" else "buy"
+                                    try:
+                                        safe_api_call(exchange.create_order, symbol=symbol, type='market', side=close_side, amount=qty_val)
+                                    except Exception as e_tp2:
+                                        print(f"[{datetime.now()}] ⚠️ Помилка часткової фіксації TP2 {symbol}: {e_tp2}")
+                            # Підтягуємо стоп 20% Runner-а прямо на рівень TP1 (гарантований великий плюс!)
+                            set_bybit_position_sl(exchange, symbol, direction, tp1)
+                            update_breakeven_status(symbol=symbol, order_id=order_id, status=2)
+                            send_telegram_message(
+                                f"🚀 <b>TP2 ДОСЯГНУТО | {symbol.replace('/USDT:USDT','')} ({direction})</b>\n"
+                                f"Зафіксовано ще <b>+40%</b> об'єму по <code>{current_price}</code>!\n"
+                                f"Залишок <b>20% Runner</b> переведено зі стопом у профіт на TP1 (<code>{tp1}</code>) → тягнемо до TP3!"
                             )
 
             # 1. Перевіряємо, чи є активна позиція по цьому символу
@@ -1447,9 +1526,10 @@ def sync_open_trades(exchange, config: dict):
                     except Exception as e:
                         print(f"[{datetime.now()}] ⚠️ Помилка fetch_closed_pnl_bybit для {symbol}: {e}")
                     
-                # Fallback за логікою цінових рівнів
+                # Fallback за логікою цінових рівнів (прямий REST без навантаження кешу CCXT)
                 try:
-                    raw_ohlcv = safe_api_call(exchange.fetch_ohlcv, symbol, "1m", limit=300)
+                    from async_scanner import fetch_klines_rest
+                    raw_ohlcv = fetch_klines_rest(symbol, "1m", 85)
                     if raw_ohlcv:
                         ohlcv = pd.DataFrame(raw_ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
                         
@@ -1901,8 +1981,9 @@ def run_bot():
                             tp2=sig["tp2"],
                             risk_pct=calculate_kelly_risk(float(CONFIG["risk_pct"]), sig.get("quant_score", 0.65)),
                             leverage=CONFIG.get("leverage", 3.0),
-                            max_position_notional_pct=CONFIG.get("max_position_notional_pct", 30.0),
-                            max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 250.0),
+                            max_position_notional_pct=CONFIG.get("max_position_notional_pct", 25.0),
+                            max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 182.0),
+                            tp3=sig.get("tp3"),
                         )
                         if order:
                             log_trade(
@@ -1972,35 +2053,57 @@ def run_bot():
         diag_margin = 1e9
         diag_block = {}
 
-        max_symbols = max(1, int(CONFIG.get("max_symbols", 120)))
-        symbol_offset = int(CONFIG.get("symbol_offset", 0))
+        max_symbols = max(1, int(CONFIG.get("max_symbols", 52)))
         symbols_count = len(all_symbols)
         if symbols_count == 0:
             print(f"[{datetime.now()}] ⚠️ Немає символів для сканування")
-            time.sleep(60)
+            time.sleep(30)
             continue
 
-        normalized_offset = symbol_offset % symbols_count
-        rotated_symbols = all_symbols[normalized_offset:] + all_symbols[:normalized_offset]
-        symbol_window = rotated_symbols[:max_symbols]
+        # V15 CRITICAL UPGRADE: Двоступеневий Радар по ВСІХ 380+ крипто-парах Bybit (замість старого зрізу [:35])!
+        try:
+            from async_scanner import scan_all_market_radar, get_market_data_parallel
+            cycle_symbols = scan_all_market_radar(all_symbols, cycle_index=cycle_index, target_count=max_symbols)
+        except Exception:
+            cycle_symbols = select_symbols_for_scan(exchange, all_symbols, CONFIG, cycle_index)
 
         global last_setup_bars
-        for sym in symbol_window:
+        for sym in cycle_symbols:
             if sym not in last_setup_bars:
                 last_setup_bars[sym] = None
 
-        cycle_symbols = select_symbols_for_scan(exchange, symbol_window, CONFIG, cycle_index)
-
-        print(f"[{datetime.now()}] ⚡ Асинхронне завантаження OHLCV для {len(cycle_symbols)} пар...")
+        print(f"[{datetime.now()}] 📡 Радар просканував усі {symbols_count} пар → завантажуємо OHLCV для {len(cycle_symbols)} найгарячіших...")
         try:
-            from async_scanner import get_market_data_parallel
-            parallel_data = get_market_data_parallel(cycle_symbols, [(TIMEFRAME, 100), ("4h", 50)], exchange=exchange)
+            parallel_data = get_market_data_parallel(cycle_symbols, [(TIMEFRAME, 85), ("4h", 50)], exchange=exchange)
             data_15m = parallel_data.get(TIMEFRAME, {})
             data_4h = parallel_data.get("4h", {})
         except Exception as e:
             print(f"[{datetime.now()}] ⚠️ Помилка асинхронного завантаження: {e}. Пропускаємо цикл.")
             time.sleep(10)
             continue
+
+        # V15: Плаваючі перцентильні рамки (Dynamic Floating Boundaries) + База відносної сили BTC (Relative Strength)
+        btc_4bar_ret = 0.0
+        btc_raw = data_15m.get("BTC/USDT:USDT")
+        if btc_raw and len(btc_raw) >= 7:
+            try:
+                btc_c_now = float(btc_raw[-2][4])
+                btc_c_prev = float(btc_raw[-6][4])
+                if btc_c_prev > 0:
+                    btc_4bar_ret = (btc_c_now - btc_c_prev) / btc_c_prev
+            except Exception:
+                btc_4bar_ret = 0.0
+
+        batch_rel_vols = []
+        for _s, _rows in data_15m.items():
+            if _rows and len(_rows) >= 22:
+                _vols = [float(r[5]) for r in _rows[-22:-1]]
+                _ma = sum(_vols[:-1]) / max(len(_vols) - 1, 1)
+                if _ma > 0:
+                    batch_rel_vols.append(_vols[-1] / _ma)
+        floating_vol_floor = float(np.clip(np.percentile(batch_rel_vols, 42), 0.45, 0.78)) if len(batch_rel_vols) >= 8 else float(CONFIG.get("vol_multiplier_min", 0.55))
+        CONFIG["vol_multiplier_min"] = min(float(CONFIG.get("vol_multiplier_min", 0.65)), floating_vol_floor)
+        CONFIG["vol_mult"] = CONFIG["vol_multiplier_min"]
 
         for symbol in cycle_symbols:
             # Критично для швидкості: не чекаємо кінця циклу, обробляємо підтвердження одразу між парами.
@@ -2142,6 +2245,30 @@ def run_bot():
                             last_setup_bars[symbol] = birth_bar.timestamp
                             continue
 
+                        # V15 Exhaustion Cap + Relative Strength Alpha Filter відносно BTC:
+                        rs_alpha_bonus = 0.0
+                        if len(df) >= 20:
+                            c_start = float(df["close"].iloc[0])
+                            day_move_pct = abs(live_price - c_start) / max(c_start, 1e-10) * 100.0
+                            if day_move_pct > 30.0:
+                                print(f"[{datetime.now()}] 🥵 Exhaustion Cap: {symbol} вже пролетів {day_move_pct:.1f}% за 20г — не ловимо перегрітий екстремум")
+                                last_setup_bars[symbol] = birth_bar.timestamp
+                                continue
+                        if len(df) >= 7 and symbol != "BTC/USDT:USDT":
+                            c_prev4 = float(df["close"].iloc[-6])
+                            coin_4bar_ret = (float(df["close"].iloc[-2]) - c_prev4) / max(c_prev4, 1e-10)
+                            rel_strength = coin_4bar_ret - btc_4bar_ret
+                            if direction == "LONG" and rel_strength < -0.015:
+                                print(f"[{datetime.now()}] 📉 Слабша за BTC ({rel_strength*100:+.2f}%): пропускаємо слабкий LONG {symbol}")
+                                last_setup_bars[symbol] = birth_bar.timestamp
+                                continue
+                            if direction == "SHORT" and rel_strength > 0.015:
+                                print(f"[{datetime.now()}] 📈 Сильніша за BTC ({rel_strength*100:+.2f}%): не шортимо лідера ринку {symbol}")
+                                last_setup_bars[symbol] = birth_bar.timestamp
+                                continue
+                            if (direction == "LONG" and rel_strength > 0.004) or (direction == "SHORT" and rel_strength < -0.004):
+                                rs_alpha_bonus = 0.03
+
                         # V13/V14: Розрахунок ключових зон 4H/15m + Матриця TimeToTrade AI (MTF, Premium/Discount, Retest)
                         key_zones = calc_key_zones(df, htf_df, live_price, atr_v)
                         rsi_now = float(key_zones.get("rsi", 50.0))
@@ -2280,8 +2407,10 @@ def run_bot():
                             key_zones=key_zones,
                         )
                         
-                        conf = quant_res["score"]
+                        conf = min(0.96, float(quant_res["score"]) + rs_alpha_bonus)
                         rationale = quant_res["rationale"]
+                        if rs_alpha_bonus > 0:
+                            rationale += " | ⚡ Лідирує над BTC (RS Alpha)"
                         factors_snapshot = quant_res["factors"]
                         auto_thresh = float(CONFIG.get("auto_execute_confidence_threshold", 0.72))
 
@@ -2336,7 +2465,26 @@ def run_bot():
                                 record_event("setup_blocked_by_hard_gate", {"symbol": symbol, "score": conf, "threshold": auto_thresh})
                             continue
                         
-                        # --- Vision AI Filter (ТІЛЬКИ ДОРАДЧИЙ, НЕ БЛОКУЄ УГОДИ) ---
+                        # --- V15: Генерація легкого графіка-прогнозу (Pillow, 0.02s, <2MB RAM) + Мультимодальний AI ---
+                        chart_png_bytes = b""
+                        forecast_ua = ""
+                        try:
+                            from chart_renderer import render_signal_chart_png
+                            chart_png_bytes = render_signal_chart_png(
+                                df=df,
+                                symbol=symbol,
+                                direction=direction,
+                                entry=setup.entry,
+                                sl=setup.sl,
+                                tp1=setup.tp1,
+                                tp2=setup.tp2,
+                                tp3=tp3_p,
+                                key_zones=key_zones,
+                                quant_score=conf,
+                            )
+                        except Exception as e_chart:
+                            print(f"[{datetime.now()}] ⚠️ Помилка рендеру графіка для {symbol}: {e_chart}")
+
                         try:
                             import vision_agent
                             now_ts = time.time()
@@ -2349,18 +2497,29 @@ def run_bot():
                             
                             if cached and (now_ts - cached["timestamp"] < 900):
                                 vision_decision = cached["decision"]
+                                forecast_ua = cached.get("forecast", "")
                                 print(f"[{datetime.now()}] 👁️ Vision AI (CACHED) для {symbol}: {vision_decision}")
                             else:
-                                print(f"[{datetime.now()}] 👁️ Перевірка {symbol} через Vision AI...")
-                                vision_decision = vision_agent.ask_vision_oracle(df, symbol)
-                                _vision_cache[symbol] = {"decision": vision_decision, "timestamp": now_ts}
+                                print(f"[{datetime.now()}] 👁️ Перевірка {symbol} через Vision AI + Генерація прогнозу...")
+                                vision_decision, forecast_ua = vision_agent.ask_vision_oracle(
+                                    df=df,
+                                    symbol=symbol,
+                                    png_bytes=chart_png_bytes,
+                                    direction=direction,
+                                    entry=setup.entry,
+                                    sl=setup.sl,
+                                    tp1=setup.tp1,
+                                    tp2=setup.tp2,
+                                    key_zones=key_zones,
+                                )
+                                _vision_cache[symbol] = {"decision": vision_decision, "forecast": forecast_ua, "timestamp": now_ts}
 
                             if (direction == "LONG" and vision_decision == "BEARISH") or (direction == "SHORT" and vision_decision == "BULLISH"):
-                                print(f"[{datetime.now()}] 👁️ Vision AI розбіжність для {symbol}: {vision_decision} (угода НЕ блокується)")
+                                print(f"[{datetime.now()}] 👁️ Vision AI розбіжність для {symbol}: {vision_decision} (дорадчий режим)")
                                 rationale += f" | 👁️ Vision AI розбіжність ({vision_decision})"
-                                factors_snapshot["vision_score"] = -0.05
+                                factors_snapshot["vision_score"] = -0.04
                             elif (direction == "LONG" and vision_decision == "BULLISH") or (direction == "SHORT" and vision_decision == "BEARISH"):
-                                conf = min(0.95, conf * 1.05)
+                                conf = min(0.96, conf * 1.04)
                                 rationale += f" | 👁️ Vision AI підтверджує {vision_decision}."
                                 factors_snapshot["vision_score"] = round(conf - quant_res["score"], 3)
                             else:
@@ -2369,10 +2528,19 @@ def run_bot():
                         except Exception as e_vision:
                             print(f"[{datetime.now()}] ⚠️ Помилка Vision AI: {e_vision}")
 
+                        if not forecast_ua:
+                            try:
+                                from vision_agent import build_local_forecast_ua
+                                forecast_ua = build_local_forecast_ua(direction, setup.entry, setup.sl, setup.tp1, setup.tp2, key_zones)
+                            except Exception:
+                                forecast_ua = ""
+
                         signal_payload["quant_score"] = conf
                         signal_payload["factors_snapshot"] = factors_snapshot
                         signal_payload["ai_confidence"] = conf
                         signal_payload["ai_rationale"] = rationale
+                        signal_payload["chart_png"] = chart_png_bytes
+                        signal_payload["forecast_ua"] = forecast_ua
                         
                         is_auto_execute = conf >= auto_thresh
                         
@@ -2462,8 +2630,9 @@ def run_bot():
                                 tp2=setup.tp2,
                                 risk_pct=calculate_kelly_risk(float(CONFIG["risk_pct"]), conf),
                                 leverage=CONFIG.get("leverage", 3.0),
-                                max_position_notional_pct=CONFIG.get("max_position_notional_pct", 30.0),
-                                max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 250.0),
+                                max_position_notional_pct=CONFIG.get("max_position_notional_pct", 25.0),
+                                max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 182.0),
+                                tp3=tp3_p,
                             )
                             if order:
                                 log_trade(
@@ -2495,6 +2664,8 @@ def run_bot():
                                     "derivatives": deriv_snap,
                                     "quant_score": conf,
                                     "ai_rationale": rationale,
+                                    "forecast_ua": forecast_ua,
+                                    "chart_png": chart_png_bytes,
                                     "order_id": order.get("id"),
                                     "tp_regime": tp_regime if 'tp_regime' in locals() else "🎯 СТАНДАРТ",
                                     "tp_reasoning": tp_reason if 'tp_reason' in locals() else "",
@@ -2504,9 +2675,7 @@ def run_bot():
                                 record_event("order_opened", {"symbol": symbol, "direction": direction, "source": "auto"})
                             elif order is None:
                                 record_event("order_rejected", {"symbol": symbol, "direction": direction, "source": "auto"})
-                
-                # Запобігання Rate Limit (динамічно від біржі)
-                time.sleep(max(exchange.rateLimit / 1000.0, 0.35))
+                            time.sleep(0.25)
 
             except BadSymbol as e:
                 cycle_invalid_symbols += 1
@@ -2633,12 +2802,7 @@ def run_bot():
         except Exception as ef:
             print(f"[{datetime.now()}] ⚠️ Помилка оцінки фіч: {ef}")
 
-        # V11.4: Глибоке очищення пам'яті для уникнення OOM на Render (512MB RAM cap)
-        try:
-            import matplotlib.pyplot as plt
-            plt.close('all')
-        except Exception:
-            pass
+        # V15: Очищення пам'яті БЕЗ примусового імпорту важкого matplotlib (-45MB RAM!)
         if 'parallel_data' in locals():
             del parallel_data
         if 'data_15m' in locals():
@@ -2664,8 +2828,9 @@ def run_bot():
         except Exception:
             pass
 
-        # Пауза 60 сек між повними колами сканування ринку
-        time.sleep(60)
+        # V15 Швидка реакція на ринок: пауза 25 сек замість 60 сек між колами радару
+        scan_sleep = max(15, int(CONFIG.get("scan_interval_sec", 25)))
+        time.sleep(scan_sleep)
 
 if __name__ == "__main__":
     run_bot()

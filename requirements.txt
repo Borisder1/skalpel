@@ -7,6 +7,5 @@ python-dotenv>=1.0
 requests>=2.31
 openai>=1.40.0
 scikit-learn>=1.3.0
-matplotlib
-mplfinance
+Pillow>=10.0
 six

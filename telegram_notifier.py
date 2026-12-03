@@ -10,8 +10,11 @@ load_dotenv()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 logger = logging.getLogger(__name__)
+import json as _json
+
 _LAST_UPDATE_ID = 0
 _PROCESSED_CALLBACKS = set()
+_TRADE_THREAD_IDS = {}  # {clean_symbol: telegram_message_id} для зручних Reply-гілок по кожній угоді
 
 
 def _sanitize_secret(text: object) -> str:
@@ -140,7 +143,7 @@ def _header(direction, symbol, title) -> str:
 COPY_HINT = "👆 <i>Натисни на будь-яку цифру або кнопку 📋 нижче — скопіюється тільки вона</i>"
 
 
-def format_tabular_signal(signal: dict) -> str:
+def format_tabular_signal(signal: dict, compact_for_photo: bool = False) -> str:
     sym = _sym(signal.get("symbol"))
     direction = signal.get("direction", "LONG")
     entry, sl = signal.get("entry", 0), signal.get("sl", 0)
@@ -148,24 +151,25 @@ def format_tabular_signal(signal: dict) -> str:
     tp3 = signal.get("tp3")
     conf = float(signal.get("quant_score", signal.get("ai_confidence", 0)) or 0) * 100
     regime = signal.get("tp_regime", "🎯 СТАНДАРТ")
-    reason = signal.get("tp_reasoning", "")
+    forecast = signal.get("forecast_ua", "")
     rat = signal.get("ai_rationale", "")
-    rr = signal.get("tp2_rr", signal.get("rr", 1.5))
+    rr = signal.get("tp2_rr", signal.get("rr", 1.85))
 
-    text = _header(direction, sym, "⚡ SMC RACER  ·  СИГНАЛ (IQTrend Pro Model)")
-    text += f"🧠 Впевненість AI: <b>{conf:.0f}%</b>   ·   ⚖️ R:R <b>1:{_esc(rr)}</b>\n\n"
+    text = _header(direction, sym, "⚡ SKALPEL V15  ·  СИГНАЛ + ПРОГНОЗ")
+    text += f"🧠 AI: <b>{conf:.0f}%</b>  ·  ⚖️ R:R <b>1:{_esc(rr)}</b>  ·  🛡 Ризик ≤ <b>$200</b>\n\n"
     text += _levels_block(direction, entry, sl, tp1, tp2, tp3) + "\n"
     text += _zones_block(signal)
-    text += f"🧭 <b>Режим:</b> {_esc(regime)}\n"
-    if reason:
-        text += f"💡 <i>{_esc(reason)}</i>\n"
-    if rat:
+    if forecast:
+        text += f"🔮 <b>Прогноз руху:</b> <i>{_esc(forecast)}</i>\n"
+    else:
+        text += f"🧭 <b>Режим:</b> {_esc(regime)}\n"
+    if rat and not compact_for_photo:
         text += f"<blockquote expandable>🧠 <b>Фактори входу:</b>\n{_esc(rat)}</blockquote>\n"
     text += f"\n{COPY_HINT}"
     return text
 
 
-def format_tabular_order_opened(pos: dict) -> str:
+def format_tabular_order_opened(pos: dict, compact_for_photo: bool = False) -> str:
     sym = _sym(pos.get("symbol"))
     direction = pos.get("side", "Buy")
     entry, sl = pos.get("entry_price", 0), pos.get("sl", 0)
@@ -173,21 +177,21 @@ def format_tabular_order_opened(pos: dict) -> str:
     tp2 = pos.get("tp2", pos.get("tp", 0))
     tp3 = pos.get("tp3")
     conf = float(pos.get("quant_score", 0) or 0) * 100
-    rr = pos.get("tp2_rr", 1.5)
+    rr = pos.get("tp2_rr", 1.85)
+    forecast = pos.get("forecast_ua", "")
 
-    text = _header(direction, sym, "🛒 BYBIT DEMO  ·  ОРДЕР ВИКОНАНО")
+    text = _header(direction, sym, "🛒 BYBIT DEMO  ·  ОРДЕР + ПРОГНОЗ")
     if conf > 0:
-        text += f"🧠 Впевненість AI: <b>{conf:.0f}%</b>   ·   ⚖️ R:R <b>1:{_esc(rr)}</b>   ·   🛡 Ризик ≤ <b>$250</b>\n\n"
+        text += f"🧠 AI: <b>{conf:.0f}%</b>  ·  ⚖️ R:R <b>1:{_esc(rr)}</b>  ·  🛡 Ризик ≤ <b>$200</b>\n\n"
     text += _levels_block(direction, entry, sl, tp1, tp2, tp3) + "\n"
     text += _zones_block(pos)
+    if forecast:
+        text += f"🔮 <b>Прогноз руху:</b> <i>{_esc(forecast)}</i>\n"
     text += (
-        f"📦 Об'єм (Demo): <code>{_esc(pos.get('qty', 'N/A'))}</code>\n"
-        f"🧭 Стратегія: <b>{_esc(pos.get('tp_regime', '🎯 СТАНДАРТ'))}</b>\n"
-        f"💼 Портфель: <b>{_esc(pos.get('active_count', 1))} / {_esc(pos.get('max_positions', 4))}</b>   ·   🆔 <code>{_esc(pos.get('order_id', 'N/A'))}</code>\n"
+        f"📦 Об'єм: <code>{_esc(pos.get('qty', 'N/A'))}</code>  ·  "
+        f"💼 Портфель: <b>{_esc(pos.get('active_count', 1))}/{_esc(pos.get('max_positions', 4))}</b>\n"
     )
-    if pos.get("tp_reasoning"):
-        text += f"💡 <i>{_esc(pos.get('tp_reasoning'))}</i>\n"
-    if pos.get("ai_rationale"):
+    if pos.get("ai_rationale") and not compact_for_photo:
         text += f"<blockquote expandable>🧠 <b>Деталі AI аналізу:</b>\n{_esc(pos.get('ai_rationale'))}</blockquote>\n"
     text += f"\n{COPY_HINT}"
     return text
@@ -234,21 +238,35 @@ def format_tabular_virtual_opened(pos: dict) -> str:
 
 def format_tabular_tp1(pos: dict) -> str:
     sym = _sym(pos.get("symbol"))
-    text = _header(pos.get("direction", "LONG"), sym, "🎉 TP1 ДОСЯГНУТО  ·  +50% ЗАФІКСОВАНО В ПЛЮС!")
+    text = _header(pos.get("direction", "LONG"), sym, "🎉 TP1 ДОСЯГНУТО  ·  +40% ЗАФІКСОВАНО В ПЛЮС!")
     text += (
         "<blockquote>"
         f"💹 Поточна ціна  <code>{format_price(pos.get('current_price', 0))}</code>\n"
         f"🎯 Рівень TP1    <code>{format_price(pos.get('tp1', 0))}</code>\n"
-        f"🛡 Стоп у +Б/У   <code>{format_price(pos.get('entry_price', 0))}</code>  <i>(гарантований WIN)</i>"
+        f"🛡 Стоп у +0.18R <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(60% у Роботі → TP2/Runner)</i>"
         "</blockquote>"
     )
     return text
 
 
-def _post(token, chat_id, text, reply_markup=None):
+def _remember_thread(sym: str, resp):
+    try:
+        if resp is not None and resp.status_code == 200:
+            mid = resp.json().get("result", {}).get("message_id")
+            if mid and sym:
+                if len(_TRADE_THREAD_IDS) > 120:
+                    _TRADE_THREAD_IDS.clear()
+                _TRADE_THREAD_IDS[sym] = mid
+    except Exception:
+        pass
+
+
+def _post(token, chat_id, text, reply_markup=None, reply_to_message_id=None):
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
     if reply_markup:
         payload["reply_markup"] = reply_markup
+    if reply_to_message_id:
+        payload["reply_parameters"] = {"message_id": int(reply_to_message_id), "allow_sending_without_reply": True}
     resp = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload, timeout=10)
     if resp.status_code != 200 and reply_markup:
         logger.warning(f"TG помилка з кнопками, повтор без них: {_sanitize_secret(resp.text)[:200]}")
@@ -259,31 +277,97 @@ def _post(token, chat_id, text, reply_markup=None):
     return resp
 
 
+def _post_photo_or_text(token, chat_id, png_bytes: bytes, photo_caption: str, full_text: str, reply_markup=None, sym: str = ""):
+    """Надсилає графік-прогноз (PNG) з описом та кнопками копіювання; при збої фото — фолбек у текст."""
+    if png_bytes:
+        try:
+            # Перевіряємо видиму довжину тексту без HTML-тегів (ліміт Telegram sendPhoto = 1024 видимі символи)
+            visible_len = len(re.sub(r"<[^>]+>", "", photo_caption))
+            safe_caption = photo_caption if visible_len <= 1015 else re.sub(r"<[^>]+>", "", photo_caption)[:1015]
+            safe_mode = "HTML" if visible_len <= 1015 else None
+            data_payload = {
+                "chat_id": str(chat_id),
+                "caption": safe_caption,
+            }
+            if safe_mode:
+                data_payload["parse_mode"] = safe_mode
+            if reply_markup:
+                data_payload["reply_markup"] = _json.dumps(reply_markup, ensure_ascii=False)
+            files = {"photo": ("skalpel_chart.png", png_bytes, "image/png")}
+            resp = requests.post(f"https://api.telegram.org/bot{token}/sendPhoto", data=data_payload, files=files, timeout=14)
+            if resp.status_code == 200:
+                _remember_thread(sym, resp)
+                return resp
+            # Спроба без кнопок, якщо версія клієнта не прийняла copy_text у sendPhoto
+            if reply_markup:
+                data_payload.pop("reply_markup", None)
+                files = {"photo": ("skalpel_chart.png", png_bytes, "image/png")}
+                resp = requests.post(f"https://api.telegram.org/bot{token}/sendPhoto", data=data_payload, files=files, timeout=14)
+                if resp.status_code == 200:
+                    _remember_thread(sym, resp)
+                    return resp
+            logger.warning(f"TG sendPhoto помилка ({resp.status_code}), переходимо на текст: {_sanitize_secret(resp.text)[:200]}")
+        except Exception as e_ph:
+            logger.warning(f"TG sendPhoto виняток: {_sanitize_secret(e_ph)}")
+
+    resp = _post(token, chat_id, full_text, reply_markup)
+    _remember_thread(sym, resp)
+    return resp
+
+
 def send_signal(token, chat_id, signal):
-    kb = _copy_keyboard(_sym(signal.get("symbol")), signal.get("entry", 0), signal.get("sl", 0),
+    sym = _sym(signal.get("symbol"))
+    kb = _copy_keyboard(sym, signal.get("entry", 0), signal.get("sl", 0),
                         signal.get("tp1", 0), signal.get("tp2", 0), signal.get("tp3"))
-    return _post(token, chat_id, format_tabular_signal(signal), kb)
+    return _post_photo_or_text(
+        token, chat_id, signal.get("chart_png", b""),
+        format_tabular_signal(signal, compact_for_photo=True),
+        format_tabular_signal(signal, compact_for_photo=False),
+        kb, sym=sym,
+    )
 
 
 def send_position_opened(token, chat_id, pos):
-    kb = _copy_keyboard(_sym(pos.get("symbol")), pos.get("entry_price", 0), pos.get("sl", 0),
+    sym = _sym(pos.get("symbol"))
+    kb = _copy_keyboard(sym, pos.get("entry_price", 0), pos.get("sl", 0),
                         pos.get("tp1", pos.get("tp", 0)), pos.get("tp2", pos.get("tp", 0)), pos.get("tp3"))
-    return _post(token, chat_id, format_tabular_order_opened(pos), kb)
+    return _post_photo_or_text(
+        token, chat_id, pos.get("chart_png", b""),
+        format_tabular_order_opened(pos, compact_for_photo=True),
+        format_tabular_order_opened(pos, compact_for_photo=False),
+        kb, sym=sym,
+    )
+
+
+def send_tp1_notification(token, chat_id, pos):
+    if not token or not chat_id:
+        return None
+    sym = _sym(pos.get("symbol"))
+    reply_id = _TRADE_THREAD_IDS.get(sym)
+    return _post(token, chat_id, format_tabular_tp1(pos), reply_to_message_id=reply_id)
 
 
 def send_position_closed(token, chat_id, pos):
-    return _post(token, chat_id, format_tabular_position_closed(pos))
+    sym = _sym(pos.get("symbol"))
+    reply_id = _TRADE_THREAD_IDS.pop(sym, None)
+    return _post(token, chat_id, format_tabular_position_closed(pos), reply_to_message_id=reply_id)
 
 
 def send_signal_with_buttons(token, chat_id, signal):
     signal_id = signal["id"]
-    kb = _copy_keyboard(_sym(signal.get("symbol")), signal.get("entry", 0), signal.get("sl", 0),
+    sym = _sym(signal.get("symbol"))
+    kb = _copy_keyboard(sym, signal.get("entry", 0), signal.get("sl", 0),
                         signal.get("tp1", 0), signal.get("tp2", 0), signal.get("tp3"))
     kb["inline_keyboard"].append([
         {"text": "✅ Відкрити позицію", "callback_data": f"confirm_{signal_id}"},
         {"text": "❌ Пропустити", "callback_data": f"skip_{signal_id}"},
     ])
-    return _post(token, chat_id, format_tabular_signal(signal), kb)
+    return _post_photo_or_text(
+        token, chat_id, signal.get("chart_png", b""),
+        format_tabular_signal(signal, compact_for_photo=True),
+        format_tabular_signal(signal, compact_for_photo=False),
+        kb, sym=sym,
+    )
 
 
 def answer_callback(token, callback_id, text):
