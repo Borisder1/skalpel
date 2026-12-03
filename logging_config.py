@@ -49,6 +49,7 @@ def setup_file_logging(app_name: str = "bot") -> str:
     log_dir = os.path.join(repo_dir, "logs")
     os.makedirs(log_dir, exist_ok=True)
     log_filename = os.path.join(log_dir, f"{app_name}_{datetime.now().strftime('%Y%m%d')}.log")
+    latest_filename = os.path.join(log_dir, f"{app_name}_latest.log")
 
     logger = logging.getLogger()
     logger.setLevel(logging.INFO)
@@ -68,12 +69,22 @@ def setup_file_logging(app_name: str = "bot") -> str:
         file_handler.setFormatter(formatter)
         file_handler.setLevel(logging.INFO)
 
+        latest_handler = RotatingFileHandler(
+            latest_filename,
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        latest_handler.setFormatter(formatter)
+        latest_handler.setLevel(logging.INFO)
+
         console_handler = logging.StreamHandler(sys.__stdout__)
         console_handler.setFormatter(formatter)
         console_handler.setLevel(logging.INFO)
 
         logger.handlers.clear()
         logger.addHandler(file_handler)
+        logger.addHandler(latest_handler)
         logger.addHandler(console_handler)
 
         def logging_print(*args, sep=" ", end="\n", file=None, flush=False):

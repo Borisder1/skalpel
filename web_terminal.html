@@ -429,15 +429,15 @@
           <div><span class="level-num" id="val-sl">—</span> <button class="copy-mini" onclick="copyVal('val-sl')">📋</button></div>
         </div>
         <div class="level-item" style="border-left-color:var(--emerald)">
-          <span style="color:var(--emerald)">🎯 TP 1 (0.70R · 50%+Б/У)</span>
+          <span style="color:var(--emerald)">🎯 TP 1 (0.95R · 40%+Б/У)</span>
           <div><span class="level-num" id="val-tp1">—</span> <button class="copy-mini" onclick="copyVal('val-tp1')">📋</button></div>
         </div>
         <div class="level-item" style="border-left-color:var(--blue)">
-          <span style="color:var(--blue)">🎯 TP 2 (1.45R · Основна)</span>
+          <span style="color:var(--blue)">🎯 TP 2 (1.85R · Основна 60%)</span>
           <div><span class="level-num" id="val-tp2">—</span> <button class="copy-mini" onclick="copyVal('val-tp2')">📋</button></div>
         </div>
         <div class="level-item" style="border-left-color:var(--gold)">
-          <span style="color:var(--gold)">🏁 TP 3 (2.30R · Макро 4H)</span>
+          <span style="color:var(--gold)">🏁 TP 3 (2.60R · Макро 4H)</span>
           <div><span class="level-num" id="val-tp3">—</span> <button class="copy-mini" onclick="copyVal('val-tp3')">📋</button></div>
         </div>
 
@@ -594,15 +594,15 @@
       { sym: "SUIUSDT", cat: "MAJORS", color: "#00e676" },
       { sym: "AVAXUSDT", cat: "MAJORS", color: "#ff3b69" },
       { sym: "ADAUSDT", cat: "MAJORS", color: "#60a5fa" },
-      { sym: "LINKUSDT", cat: "MAJORS", color: "#3b82f6" },
-      { sym: "TAOUSDT", cat: "ALPHAS", color: "#00f5d4" },
-      { sym: "PUMPFUNUSDT", cat: "ALPHAS", color: "#f5b84a" },
-      { sym: "VVVUSDT", cat: "ALPHAS", color: "#ff3b69" },
+      { sym: "UNIUSDT", cat: "MAJORS", color: "#f472b6" },
+      { sym: "KERNELUSDT", cat: "ALPHAS", color: "#00f5d4" },
       { sym: "AKEUSDT", cat: "ALPHAS", color: "#00e676" },
-      { sym: "UNIUSDT", cat: "ALPHAS", color: "#f472b6" },
-      { sym: "DOGEUSDT", cat: "ALPHAS", color: "#fbbf24" },
-      { sym: "OPUSDT", cat: "ALPHAS", color: "#ef4444" },
-      { sym: "HYPEUSDT", cat: "ALPHAS", color: "#2dd4bf" }
+      { sym: "PIEVERSEUSDT", cat: "ALPHAS", color: "#f5b84a" },
+      { sym: "MONUSDT", cat: "ALPHAS", color: "#38bdf8" },
+      { sym: "BIGTIMEUSDT", cat: "ALPHAS", color: "#fbbf24" },
+      { sym: "BLESSUSDT", cat: "ALPHAS", color: "#2dd4bf" },
+      { sym: "TAOUSDT", cat: "ALPHAS", color: "#a855f7" },
+      { sym: "MMTUSDT", cat: "ALPHAS", color: "#60a5fa" }
     ];
 
     let currentSymbol = "BTCUSDT";
@@ -1189,9 +1189,9 @@
         // 5. Price Lines on Chart
         const slDist = atr * 1.5;
         const sl = isBull ? live - slDist : live + slDist;
-        const tp1 = isBull ? live + slDist * 0.70 : live - slDist * 0.70;
-        const tp2 = isBull ? live + slDist * 1.45 : live - slDist * 1.45;
-        const tp3 = isBull ? live + slDist * 2.30 : live - slDist * 2.30;
+        const tp1 = isBull ? live + slDist * 0.95 : live - slDist * 0.95;
+        const tp2 = isBull ? live + slDist * 1.85 : live - slDist * 1.85;
+        const tp3 = isBull ? live + slDist * 2.60 : live - slDist * 2.60;
 
         clearLines();
         if (activeLayers.sr) {
@@ -1201,9 +1201,9 @@
         addLine(live, `📍 ENTRY ${fmt(live)}`, "#f5b84a", LightweightCharts.LineStyle.Solid, 2);
         addLine(retestLevel, `🔄 ${isBull ? 'BUY RETEST' : 'SELL RETEST'} ${fmt(retestLevel)}`, "#00bbf9", LightweightCharts.LineStyle.Dashed, 2);
         addLine(sl, `🛡 STOP ${fmt(sl)}`, "#ff3b69", LightweightCharts.LineStyle.Solid, 2);
-        addLine(tp1, `🎯 TP1 (0.70R) ✓`, "#00e676", LightweightCharts.LineStyle.Dashed, 2);
-        addLine(tp2, `🎯 TP2 (1.45R)`, "#00bbf9", LightweightCharts.LineStyle.Dashed, 2);
-        addLine(tp3, `🏁 TP3 (2.30R)`, "#f5b84a", LightweightCharts.LineStyle.Dashed, 2);
+        addLine(tp1, `🎯 TP1 (0.95R · 40%)`, "#00e676", LightweightCharts.LineStyle.Dashed, 2);
+        addLine(tp2, `🎯 TP2 (1.85R · 60%)`, "#00bbf9", LightweightCharts.LineStyle.Dashed, 2);
+        addLine(tp3, `🏁 TP3 (2.60R)`, "#f5b84a", LightweightCharts.LineStyle.Dashed, 2);
 
         // 6. Update TimeToTrade AI Matrix
         setTttCell("ttt-d1", mtf.D1);

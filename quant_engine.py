@@ -27,60 +27,76 @@ MACRO_CACHE = {
     "last_fetched": 0.0
 }
 
-# V10.2: Ребалансовані ваги (структура > макро)
+# V14.3: Інституційно збалансовані ваги (захист структури та R:R від виродження)
 DEFAULT_WEIGHTS = {
-    "rr_quality":       0.20,   # Risk:Reward якість (найважливіший)
-    "volume_confirm":   0.12,   # Об'єм підтвердження
+    "smc_structure":    0.20,   # SMC структурна конфлюенція (BOS/CHoCH/OB)
+    "htf_confluence":   0.18,   # HTF конфлюенція (4H/1H тренд)
+    "rr_quality":       0.16,   # Risk:Reward якість
     "adx_strength":     0.12,   # ADX сила тренду
-    "fvg_size":         0.06,   # FVG розмір
-    "htf_confluence":   0.10,   # HTF конфлюенція
-    "session_quality":  0.08,   # Якість торгової сесії
-    "smc_structure":    0.18,   # SMC структурна конфлюенція (підвищено)
-    "impulse_quality":  0.06,   # Імпульс свічки (знижено)
-    "macro_confluence": 0.04,   # Макро конфлюенція (знижено — ненадійний)
-    "news_sentiment":   0.04,   # Новинний фон
+    "volume_confirm":   0.10,   # Об'єм підтвердження
+    "fvg_size":         0.08,   # FVG розмір
+    "impulse_quality":  0.06,   # Імпульс / Ретест свічки
+    "session_quality":  0.04,   # Якість торгової сесії
+    "macro_confluence": 0.03,   # Макро конфлюенція
+    "news_sentiment":   0.03,   # Новинний / USD макро-фон
 }
 
-# V10: Обмеження ваг для захисту від дрейфу
-WEIGHT_MIN = 0.05   # Мінімум 5% — жоден фактор не ігнорується повністю
-WEIGHT_MAX = 0.25   # Максимум 25% — жоден фактор не домінує
+CALIBRATION_VERSION = "V14_3_INSTITUTIONAL"
+
+# V14.3: Індивідуальні нижні межі для ключових структурних факторів, щоб самонавчання ніколи не обнулило базу SMC
+CORE_WEIGHT_FLOORS = {
+    "smc_structure": 0.14,
+    "htf_confluence": 0.13,
+    "rr_quality": 0.12,
+    "adx_strength": 0.08,
+    "volume_confirm": 0.07,
+}
+WEIGHT_MIN = 0.03   # Мінімум 3% для другорядних факторів
+WEIGHT_MAX = 0.24   # Максимум 24% — жоден фактор не монополізує оцінку
 
 
 def _enforce_weight_bounds(weights: dict) -> dict:
-    """V10: Примусово обмежує ваги в діапазоні [WEIGHT_MIN, WEIGHT_MAX] і нормалізує."""
-    for k in weights:
-        weights[k] = max(WEIGHT_MIN, min(WEIGHT_MAX, weights[k]))
-    total = sum(weights.values())
+    """V14.3: Примусово тримає інституційні мінімуми для ядра SMC та нормалізує суму до 1.0."""
+    merged = DEFAULT_WEIGHTS.copy()
+    for k, v in (weights or {}).items():
+        if k in merged:
+            merged[k] = float(v)
+    for k in merged:
+        floor = CORE_WEIGHT_FLOORS.get(k, WEIGHT_MIN)
+        merged[k] = max(floor, min(WEIGHT_MAX, merged[k]))
+    total = sum(merged.values())
     if total > 0:
-        weights = {k: v / total for k, v in weights.items()}
-    return weights
+        merged = {k: v / total for k, v in merged.items()}
+    return merged
 
 
 import db_logger
 
 def _load_weights() -> dict:
-    """Завантажує оптимізовані ваги з БД (або файлу як фоллбек) або дефолтні."""
-    try:
-        mem = db_logger.get_latest_ai_memory()
-        if mem and mem.get("best_weights"):
-            return _enforce_weight_bounds(mem["best_weights"])  # V11: bounds enforcement і для DB
-    except Exception as e:
-        print(f"[QuantEngine] Помилка завантаження ваг з БД: {e}")
-        
+    """Завантажує оптимізовані ваги з перевіркою версії калібрування V14.3."""
     if os.path.exists(WEIGHTS_FILE):
         try:
             with open(WEIGHTS_FILE, "r") as f:
                 data = json.load(f)
-                w = data.get("weights", DEFAULT_WEIGHTS)
-                return _enforce_weight_bounds(w)  # V10: bounds enforcement
+            if data.get("calibration_version") == CALIBRATION_VERSION:
+                return _enforce_weight_bounds(data.get("weights", DEFAULT_WEIGHTS))
         except Exception:
             pass
-    return DEFAULT_WEIGHTS.copy()
+
+    # Одноразова авто-рекалібровка при переході на V14.3 (очищує старий перекіс ваг з V11/V12)
+    clean_w = _enforce_weight_bounds(DEFAULT_WEIGHTS.copy())
+    try:
+        _save_weights(clean_w, {"total_learned": 0, "wins_learned": 0, "losses_learned": 0, "type": CALIBRATION_VERSION})
+        print(f"[QuantEngine] ✅ Виконано чисту інституційну калібровку ваг {CALIBRATION_VERSION}")
+    except Exception:
+        pass
+    return clean_w
 
 
 def _save_weights(weights: dict, stats: dict = None):
-    """Зберігає оптимізовані ваги в БД і файл."""
+    """Зберігає оптимізовані ваги в БД і файл із тегом версії калібрування."""
     data = {
+        "calibration_version": CALIBRATION_VERSION,
         "weights": weights,
         "updated_at": datetime.now().isoformat(),
         "stats": stats or {},
@@ -489,39 +505,22 @@ def score_setup(
 
 def learn_from_trade(factors_snapshot: dict, outcome: str, pnl: float):
     """
-    Оновлює ваги на основі результату угоди.
-    
-    factors_snapshot: dict з оцінками факторів на момент входу
-    outcome: "WIN" або "LOSS"
-    pnl: реальний PnL в USDT
+    V14.3 Стабілізоване самонавчання з L2-регуляризацією до DEFAULT_WEIGHTS:
+    - Не знищує базові ваги SMC/R:R під час ринкових просадок.
+    - Коригує ваги пропорційно відхиленню фактора від середнього (0.55) із м'яким поверненням до еталону.
     """
     weights = _load_weights()
-    
-    # Швидкість навчання
-    lr = 0.02 if outcome == "WIN" else 0.015
-    
-    for factor_name, factor_score in factors_snapshot.items():
+    lr = 0.012 if outcome == "WIN" else 0.008
+    sign = 1.0 if outcome == "WIN" else -1.0
+
+    for factor_name, factor_score in (factors_snapshot or {}).items():
         if factor_name not in weights:
             continue
-        
-        if outcome == "WIN":
-            # Збільшуємо вагу факторів з високим score у виграшних угодах
-            if factor_score > 0.6:
-                weights[factor_name] += lr * factor_score
-            # Зменшуємо вагу факторів з низьким score у виграшних
-            elif factor_score < 0.3:
-                weights[factor_name] -= lr * 0.5
-        else:
-            # Зменшуємо вагу факторів з високим score у програшних
-            # (якщо фактор був "впевнений", але угода програла — він ненадійний)
-            if factor_score > 0.6:
-                weights[factor_name] -= lr * 0.3
-            # Збільшуємо вагу факторів з низьким score у програшних
-            # (можливо, ми ігнорували важливий сигнал)
-            elif factor_score < 0.3:
-                weights[factor_name] += lr * 0.2
-    
-    # V10: Нормалізуємо ваги з bounds [0.05, 0.25]
+        centered = float(factor_score) - 0.55
+        # Оновлюємо у бік факторів, що дали результат, + 5% L2-тяжіння до інституційного еталону DEFAULT_WEIGHTS
+        target_prior = DEFAULT_WEIGHTS.get(factor_name, 0.10)
+        weights[factor_name] += lr * sign * centered + 0.05 * lr * (target_prior - weights[factor_name])
+
     weights = _enforce_weight_bounds(weights)
     
     # Рахуємо статистику

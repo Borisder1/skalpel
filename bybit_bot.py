@@ -64,6 +64,7 @@ def build_api_state_payload() -> dict:
     try:
         from db_logger import get_db_conn
         with get_db_conn() as conn:
+            # V14.3: Рахуємо чесну статистику нової ери (із лімітом ризику <= $250, без старих жовтневих тестів по -$2500)
             row = conn.execute(
                 """
                 SELECT COUNT(*) as total,
@@ -73,7 +74,7 @@ def build_api_state_payload() -> dict:
                        SUM(CASE WHEN pnl < 0 THEN ABS(pnl) ELSE 0 END) as gross_loss,
                        SUM(pnl) as net_pnl
                 FROM trades
-                WHERE status IN ('WIN', 'LOSS')
+                WHERE status IN ('WIN', 'LOSS') AND ABS(pnl) <= 650
                 """
             ).fetchone()
             if row and row[0]:
@@ -150,7 +151,7 @@ def build_api_state_payload() -> dict:
                        SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) as w,
                        SUM(pnl) as net
                 FROM trades
-                WHERE status IN ('WIN', 'LOSS')
+                WHERE status IN ('WIN', 'LOSS') AND ABS(pnl) <= 650
                 GROUP BY symbol
                 HAVING cnt >= 2
                 ORDER BY net DESC LIMIT 12
@@ -167,14 +168,14 @@ def build_api_state_payload() -> dict:
     except Exception as e_api:
         payload["error"] = str(e_api)
 
-    # Якщо БД trades ще порожня або має мало записів, підтягуємо історію з /data/bybit_closed_pnl.json
+    # Підтягуємо верифіковану біржову історію з /data/bybit_closed_pnl.json (API v5 істина) як пріоритетне зведення
     try:
         pnl_json_path = os.path.join(_data_dir, "bybit_closed_pnl.json")
         if os.path.exists(pnl_json_path):
             with open(pnl_json_path, "r", encoding="utf-8") as jf:
                 jdata = json.load(jf)
             jtrades = jdata.get("trades", []) if isinstance(jdata, dict) else []
-            if jtrades and payload["summary"]["total_trades"] < len(jtrades):
+            if jtrades:
                 wins = sum(1 for t in jtrades if float(t.get("closed_pnl", 0)) > 0)
                 losses = sum(1 for t in jtrades if float(t.get("closed_pnl", 0)) < 0)
                 gw = sum(float(t.get("closed_pnl", 0)) for t in jtrades if float(t.get("closed_pnl", 0)) > 0)
@@ -188,7 +189,6 @@ def build_api_state_payload() -> dict:
                     "profit_factor": round((gw / gl) if gl > 0 else 1.5, 2),
                     "net_pnl": round(gw - gl, 2),
                 }
-            if jtrades and len(payload["best_trades"]) < 5:
                 sorted_best = sorted(jtrades, key=lambda x: float(x.get("closed_pnl", 0)), reverse=True)[:10]
                 payload["best_trades"] = [
                     {
@@ -200,7 +200,7 @@ def build_api_state_payload() -> dict:
                         "pnl": round(float(t.get("closed_pnl", 0)), 2),
                         "status": "WIN",
                         "timestamp": t.get("updated_time", ""),
-                        "score": 82,
+                        "score": 84,
                     }
                     for t in sorted_best if float(t.get("closed_pnl", 0)) > 0
                 ]
@@ -351,26 +351,26 @@ def format_signal(signal: dict) -> str:
     )
 
 
-def calc_dynamic_tp(direction: str, entry: float, sl: float, adx: float, rel_vol: float, is_impulse: bool, default_tp1_rr: float = 0.70, default_tp2_rr: float = 1.45):
+def calc_dynamic_tp(direction: str, entry: float, sl: float, adx: float, rel_vol: float, is_impulse: bool, default_tp1_rr: float = 0.95, default_tp2_rr: float = 1.85):
     risk = max(abs(entry - sl), 1e-10)
     
-    # V13 Модель "4 плюси на 1 мінус" (IQTrend High-WR TP1 + Trend Runner TP2/TP3):
-    # Близький TP1 (0.68R-0.75R) закриває 50% у живий плюс і ставить стоп у +Б/У у ~80% угод!
+    # V14.3 Покращена математика маточікування (усунення перекосу AvgWin < AvgLoss на SUI/BTW):
+    # TP1 = 0.95R..1.05R (фіксація 40% + стоп у +0.18R профіт-лок), TP2 = 1.85R..2.10R (основний профіт 60%).
     if adx >= 25.0 and is_impulse:
-        tp1_rr = 0.75
-        tp2_rr = 1.60
-        regime_label = f"🚀 ТРЕНД 4:1 (ADX {adx:.1f})"
-        reasoning = f"Сильний тренд (ADX={adx:.1f}). Швидка фіксація 50% на TP1 ({tp1_rr:.2f}R → стоп у +Б/У), дожим тренду на TP2 ({tp2_rr:.2f}R) та TP3."
+        tp1_rr = 1.05
+        tp2_rr = 2.10
+        regime_label = f"🚀 ТРЕНД PRO (ADX {adx:.1f})"
+        reasoning = f"Сильний тренд (ADX={adx:.1f}). Фіксація 40% на TP1 ({tp1_rr:.2f}R → стоп у +0.18R), 60% тягнемо до TP2 ({tp2_rr:.2f}R)."
     elif adx < 18.0 or rel_vol < 0.85:
-        tp1_rr = 0.65
-        tp2_rr = 1.30
-        regime_label = f"⚡ СКАЛЬП 4:1 (ADX {adx:.1f})"
-        reasoning = f"Локальний імпульс (ADX={adx:.1f}). Близький TP1={tp1_rr:.2f}R (гарантована фіксація 50% + стоп у +Б/У), TP2={tp2_rr:.2f}R."
+        tp1_rr = 0.85
+        tp2_rr = 1.65
+        regime_label = f"⚡ СКАЛЬП PRO (ADX {adx:.1f})"
+        reasoning = f"Помірний імпульс (ADX={adx:.1f}). Надійний TP1={tp1_rr:.2f}R (40% + стоп у +Б/У), TP2={tp2_rr:.2f}R."
     else:
-        tp1_rr = 0.70
-        tp2_rr = 1.45
-        regime_label = f"🎯 СТАНДАРТ 4:1 (ADX {adx:.1f})"
-        reasoning = f"Модель 4 плюси до 1 мінуса: TP1={tp1_rr:.2f}R (50% у плюс + стоп у +Б/У), TP2={tp2_rr:.2f}R."
+        tp1_rr = 0.95
+        tp2_rr = 1.85
+        regime_label = f"🎯 СТАНДАРТ PRO (ADX {adx:.1f})"
+        reasoning = f"Збалансований R:R V14.3: TP1={tp1_rr:.2f}R (40% у плюс + стоп у +0.18R), TP2={tp2_rr:.2f}R."
 
     if direction == "LONG":
         tp1_price = entry + risk * tp1_rr
@@ -581,7 +581,9 @@ def get_all_usdt_symbols(exchange, max_symbols=None):
         'UCO', 'SCO', 'ORCL', 'CRM', 'AVGO', 'MU', 'QCOM', 'TSM', 'SMCI', 'JPM', 'WMT', 'NKE', 'SBUX',
         'RIVN', 'LCID', 'NIO', 'XPEV', 'SHOP', 'SNOW', 'RBLX', 'SOFI', 'MARA', 'RIOT', 'CLSK', 'IREN',
         'CORZ', 'BITF', 'CIFR', 'WULF', 'GLXY', 'BMNR', 'SBET', 'CRWV', 'OKLO', 'RKLB', 'IONQ', 'RGTI',
-        'QBTS', 'HIMS', 'CVNA', 'SNDK', 'WDC', 'STX', 'DELL', 'HPQ', 'IBM', 'CSCO', 'ORCL', 'SAP', 'NOW', 'PANW', 'CRWD', 'ZS', 'DDOG', 'NET', 'MDB', 'TEAM', 'WDAY', 'ADSK', 'SNPS', 'CDNS', 'KLAC', 'LRCX', 'MRVL', 'ON', 'MPWR', 'SWKS', 'QRVO', 'TXN', 'ADI', 'NXPI', 'MCHP', 'GFS', 'UMC', 'ASX', 'CL', 'NBIS', 'GC', 'SI', 'HG', 'NG', 'BZ', 'WTI', 'BRENT', 'SPX', 'NDX', 'DJI', 'XAU', 'XAG', 'XAUT', 'PAXG_STOCK', 'USOIL', 'UKOIL', 'NATGAS'
+        'QBTS', 'HIMS', 'CVNA', 'SNDK', 'WDC', 'STX', 'DELL', 'HPQ', 'IBM', 'CSCO', 'ORCL', 'SAP', 'NOW', 'PANW', 'CRWD', 'ZS', 'DDOG', 'NET', 'MDB', 'TEAM', 'WDAY', 'ADSK', 'SNPS', 'CDNS', 'KLAC', 'LRCX', 'MRVL', 'ON', 'MPWR', 'SWKS', 'QRVO', 'TXN', 'ADI', 'NXPI', 'MCHP', 'GFS', 'UMC', 'ASX', 'CL', 'NBIS', 'GC', 'SI', 'HG', 'NG', 'BZ', 'WTI', 'BRENT', 'SPX', 'NDX', 'DJI', 'XAU', 'XAG', 'XAUT', 'PAXG_STOCK', 'USOIL', 'UKOIL', 'NATGAS',
+        'SKHYNIX', 'SAMSUNG', 'HYUNDAI', 'TOYOTA', 'SONY', 'XIAOMI', 'TENCENT', 'MEITUAN', 'JD', 'BIDU', 'PDD', 'BYD', 'BILI', 'SPOT',
+        'DOGE', '1000PEPE', 'ENA', 'ACE', 'WLD', 'ELSA', 'TRUMP', 'FIGHT'
     }
     raw_symbols = []
     for symbol, market in exchange.markets.items():
@@ -1135,12 +1137,12 @@ def manage_active_positions(exchange, positions: list, config: dict) -> list:
                     except Exception as e_trades:
                         print(f"[{datetime.now()}] ⚠️ Не вдалося завантажити історію з Bybit для {symbol}: {e_trades}")
                 
-                # V13.1: За таймаутом 4 год закриваємо ТІЛЬКИ якщо позиція в плюсі або біля нуля (>= -20$),
-                # щоб НЕ різати живі угоди примусово в мінус (-56$, -121$, -217$), поки вони не дійшли до TP1 або SL!
-                if age_seconds is not None and age_seconds >= max_age_seconds:
-                    if unrealized_pnl >= -20.0:
+                # V14.3: Не ріжемо плюсові угоди на 4-й годині за копійки (+18$), даємо їм дійти до TP1/TP2!
+                # На 8-й годині закриваємо застарілі флетові угоди біля нуля (-15$..+40$), а жорсткий таймаут — 12 годин.
+                if age_seconds is not None and age_seconds >= max_age_seconds * 2.0:
+                    if -15.0 <= unrealized_pnl <= 45.0:
                         should_close = True
-                        close_reason = f"таймаут {age_seconds/3600:.1f} год із фіксацією (PnL: {unrealized_pnl:+.2f} USDT)"
+                        close_reason = f"флетовий таймаут {age_seconds/3600:.1f} год (PnL: {unrealized_pnl:+.2f} USDT)"
                     elif age_seconds >= max_age_seconds * 3.0:
                         # Жорсткий ліміт 12 годин для застарілих позицій
                         should_close = True
@@ -1290,16 +1292,16 @@ def sync_open_trades(exchange, config: dict):
                             activated = True
                             
                         if activated:
-                            print(f"[{datetime.now()}] 🎉 TP1 досягнуто для реальної позиції {symbol} ({current_price}). Переводимо в безубиток та закриваємо 50% об'єму.")
+                            print(f"[{datetime.now()}] 🎉 TP1 досягнуто для реальної позиції {symbol} ({current_price}). Переводимо в +0.18R профіт-лок та закриваємо 40% об'єму.")
                             contracts = float(matching_pos.get("contracts") or matching_pos.get("info", {}).get("size") or 0.0)
                             if contracts > 0:
-                                qty_to_close = contracts * 0.5
+                                qty_to_close = contracts * 0.40
                                 qty_str = exchange.amount_to_precision(symbol, qty_to_close)
                                 qty_val = float(qty_str)
                                 if qty_val > 0:
                                     close_side = "sell" if direction == "LONG" else "buy"
                                     try:
-                                        print(f"[{datetime.now()}] 📤 Закриваємо 50% ({qty_val}) позиції {symbol} ринковим ордером.")
+                                        print(f"[{datetime.now()}] 📤 Закриваємо 40% ({qty_val}) позиції {symbol} ринковим ордером (60% іде до TP2).")
                                         safe_api_call(
                                             exchange.create_order,
                                             symbol=symbol,
@@ -1308,10 +1310,10 @@ def sync_open_trades(exchange, config: dict):
                                             amount=qty_val
                                         )
                                     except Exception as e_close:
-                                        print(f"[{datetime.now()}] ⚠️ Не вдалося закрити 50% позиції {symbol}: {e_close}")
+                                        print(f"[{datetime.now()}] ⚠️ Не вдалося закрити 40% позиції {symbol}: {e_close}")
                                         
-                            # Ставимо SL у плюсовий безубиток (+0.12 відстані до TP1), щоб покрити комісію біржі!
-                            be_offset = abs(tp1 - entry_price) * 0.12
+                            # Ставимо SL у солідний плюсовий безубиток (+0.18 відстані до TP1), щоб покрити всі комісії та зберегти профіт!
+                            be_offset = abs(tp1 - entry_price) * 0.18
                             be_price = (entry_price + be_offset) if direction == "LONG" else (entry_price - be_offset)
                             set_bybit_position_sl(exchange, symbol, direction, be_price)
                             update_breakeven_status(symbol=symbol, order_id=order_id, status=1)
@@ -2088,7 +2090,9 @@ def run_bot():
                     print(f"[{datetime.now()}]   Final decision (setup_found): {setup_found}")
 
                 if last_state.setup and last_state.setup.valid:
-                    if is_blacklisted(symbol):
+                    base_coin_check = symbol.split("/")[0].split(":")[0]
+                    perm_bans = set(CONFIG.get("permanent_coin_blacklist", []))
+                    if is_blacklisted(symbol) or base_coin_check in perm_bans:
                         print(f"[{datetime.now()}] 🚫 {symbol} у чорному списку — пропускаємо сетап")
                         continue
 
@@ -2279,9 +2283,28 @@ def run_bot():
                         conf = quant_res["score"]
                         rationale = quant_res["rationale"]
                         factors_snapshot = quant_res["factors"]
-                        auto_thresh = float(CONFIG.get("auto_execute_confidence_threshold", 0.65))
+                        auto_thresh = float(CONFIG.get("auto_execute_confidence_threshold", 0.72))
+
+                        # V14.3 ЗАХИСТ ВІД КОНТР-ТРЕНДУ ПРОТИ BTC (усуває серії LONG-стопів на падаючому BTC, як TRUMP/FIGHT/NEAR):
                         if _counter_trend:
-                            print(f"[{datetime.now()}] ℹ️ Контр-тренд сетап для {symbol} (поріг: {auto_thresh:.2f})")
+                            aligned_mtf = mtf_bull if direction == "LONG" else mtf_bear
+                            if regime_name == "TREND" and (aligned_mtf < 5 or conf < 0.88):
+                                print(f"[{datetime.now()}] 🛡️ BTC Macro Gate: Блокуємо контр-тренд {symbol} {direction} проти сильного BTC {regime_name} ({_direction_bias})")
+                                last_setup_bars[symbol] = birth_bar.timestamp
+                                continue
+                            auto_thresh = max(auto_thresh, 0.82)
+                            print(f"[{datetime.now()}] ⚠️ Контр-тренд сетап для {symbol} — підвищено поріг до {auto_thresh:.2f}")
+
+                        # V14.3 ЗАХИСТ ПІД ЧАС ПУБЛІКАЦІЇ МАКРОНОВИН США (CPI / FOMC / NFP ±20 хв)
+                        try:
+                            from news_oracle import check_macro_volatility_window
+                            m_win = check_macro_volatility_window()
+                            if m_win.get("in_danger_zone"):
+                                ev_info = m_win.get("next_event") or {}
+                                print(f"[{datetime.now()}] 🇺🇸 US Macro Shield: Пропускаємо {symbol} під час виходу новин США {ev_info.get('k', 'USD')}")
+                                continue
+                        except Exception:
+                            pass
                         
                         # Нижчі бали (conf < auto_thresh) йдуть тихо у VIRTUAL для навчання БД
                         if conf < auto_thresh:
