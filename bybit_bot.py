@@ -586,6 +586,8 @@ def get_all_usdt_symbols(exchange, max_symbols=None):
         'QBTS', 'HIMS', 'CVNA', 'SNDK', 'WDC', 'STX', 'DELL', 'HPQ', 'IBM', 'CSCO', 'ORCL', 'SAP', 'NOW', 'PANW', 'CRWD', 'ZS', 'DDOG', 'NET', 'MDB', 'TEAM', 'WDAY', 'ADSK', 'SNPS', 'CDNS', 'KLAC', 'LRCX', 'MRVL', 'ON', 'MPWR', 'SWKS', 'QRVO', 'TXN', 'ADI', 'NXPI', 'MCHP', 'GFS', 'UMC', 'ASX', 'CL', 'NBIS', 'GC', 'SI', 'HG', 'NG', 'BZ', 'WTI', 'BRENT', 'SPX', 'NDX', 'DJI', 'XAU', 'XAG', 'XAUT', 'PAXG_STOCK', 'USOIL', 'UKOIL', 'NATGAS',
         'SKHYNIX', 'SKHY', 'SPCX', 'ANT', 'OPENAI', 'ANTHROPIC', 'STRIPE', 'XAI', 'DATABRICKS', 'DISCORD', 'KRAKEN',
         'SAMSUNG', 'HYUNDAI', 'TOYOTA', 'SONY', 'XIAOMI', 'TENCENT', 'MEITUAN', 'JD', 'BIDU', 'PDD', 'BYD', 'BILI', 'SPOT',
+        'MUU', 'MUD', 'AMDL', 'AMDD', 'PLTU', 'PLTD', 'GGLL', 'GGLS', 'MSFU', 'MSFD', 'AMZU', 'AMZD', 'AAPU', 'AAPD',
+        'METU', 'METD', 'NFXL', 'NFXS', 'BRKU', 'AVL', 'AVS', 'TSMX', 'SMCX', 'NVDL', 'NVDS', 'TSLL', 'TSLS', 'CONL',
         'DOGE', '1000PEPE', 'ENA', 'ACE', 'WLD', 'ELSA', 'TRUMP', 'FIGHT', 'WIF'
     }
     raw_symbols = []
@@ -932,8 +934,8 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
     except Exception as e:
         err_msg = str(e)
         if "110126" in err_msg:
-            print(f"[{datetime.now()}] 🚫 {symbol} вимагає TradFi угоди (110126). Додаємо в Blacklist.")
-            blacklist_symbol(symbol, "TradFi Agreement Required (110126)")
+            print(f"[{datetime.now()}] 🚫 {symbol} вимагає TradFi угоди (110126). Додаємо у вічний Blacklist (10 років).")
+            blacklist_symbol(symbol, "TradFi Agreement Required (110126)", hours=87600)
         else:
             print(f"⚠️ Помилка виставлення демо-ордера на {symbol}: {e}")
             send_telegram_message(f"❌ <b>Помилка ордера {symbol}:</b> {e}")
