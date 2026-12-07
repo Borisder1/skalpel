@@ -78,15 +78,20 @@ def _copy_keyboard(symbol: str, entry, sl, tp1, tp2, tp3=None) -> dict:
     ]}
 
 
-def _levels_block(direction, entry, sl, tp1, tp2, tp3=None) -> str:
+def _levels_block(direction, entry, sl, tp1, tp2, tp3=None, be_trigger=None) -> str:
+    risk_abs = max(abs(float(entry) - float(sl)), 1e-10)
+    rr1 = abs(float(tp1) - float(entry)) / risk_abs
+    rr2 = abs(float(tp2) - float(entry)) / risk_abs
+    be_p = float(be_trigger) if be_trigger else (
+        (float(entry) + risk_abs * 1.35) if _is_long(direction) else (float(entry) - risk_abs * 1.35)
+    )
     lines = [
-        f"📍 <b>ВХІД (Market)</b>  <code>{format_price(entry)}</code>",
-        f"🛡 <b>STOP-LOSS</b>      <code>{format_price(sl)}</code>  <i>({_pct(entry, sl)})</i>",
-        f"🎯 <b>TP 1 (50%+Б/У)</b> <code>{format_price(tp1)}</code>  <i>({_pct(entry, tp1)})</i>",
-        f"🎯 <b>TP 2 (Основна)</b> <code>{format_price(tp2)}</code>  <i>({_pct(entry, tp2)})</i>",
+        f"📍 <b>ВХІД (Market)</b>     <code>{format_price(entry)}</code>",
+        f"🛡 <b>STOP [-1R | -$100]</b> <code>{format_price(sl)}</code>  <i>({_pct(entry, sl)})</i>",
+        f"🔒 <b>Б/У [+1.35R | 0%]</b>  <code>{format_price(be_p)}</code>  <i>(стоп у +$22)</i>",
+        f"🎯 <b>TP 1 [1:{rr1:.1f} | +${rr1*100:.0f}]</b> <code>{format_price(tp1)}</code>  <i>({_pct(entry, tp1)} · 60%)</i>",
+        f"🏁 <b>TP 2 [1:{rr2:.1f} | +${rr2*100:.0f}]</b> <code>{format_price(tp2)}</code>  <i>({_pct(entry, tp2)} · 40%)</i>",
     ]
-    if tp3:
-        lines.append(f"🏁 <b>TP 3 (Макро 4H)</b> <code>{format_price(tp3)}</code>  <i>({_pct(entry, tp3)})</i>")
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
@@ -148,16 +153,17 @@ def format_tabular_signal(signal: dict, compact_for_photo: bool = False) -> str:
     direction = signal.get("direction", "LONG")
     entry, sl = signal.get("entry", 0), signal.get("sl", 0)
     tp1, tp2 = signal.get("tp1", 0), signal.get("tp2", 0)
-    tp3 = signal.get("tp3")
+    be_trig = signal.get("be_trigger")
     conf = float(signal.get("quant_score", signal.get("ai_confidence", 0)) or 0) * 100
-    regime = signal.get("tp_regime", "🎯 СТАНДАРТ")
+    regime = signal.get("tp_regime", "💎 МОДЕЛЬ 1:3 → 1:5")
     forecast = signal.get("forecast_ua", "")
     rat = signal.get("ai_rationale", "")
-    rr = signal.get("tp2_rr", signal.get("rr", 1.85))
+    rr1 = float(signal.get("tp1_rr", 3.0))
+    rr2 = float(signal.get("tp2_rr", signal.get("rr", 4.8)))
 
-    text = _header(direction, sym, "⚡ SKALPEL V15  ·  СИГНАЛ + ПРОГНОЗ")
-    text += f"🧠 AI: <b>{conf:.0f}%</b>  ·  ⚖️ R:R <b>1:{_esc(rr)}</b>  ·  🛡 Ризик ≤ <b>$200</b>\n\n"
-    text += _levels_block(direction, entry, sl, tp1, tp2, tp3) + "\n"
+    text = _header(direction, sym, "⚡ SKALPEL V16  ·  ШКАЛА 1:3 → 1:5")
+    text += f"🧠 AI: <b>{conf:.0f}%</b>  ·  📐 Шкала: <b>1:{rr1:.1f} → 1:{rr2:.1f}</b>  ·  💵 Ризик <b>$100</b> → Ціль <b>+${rr1*100:.0f}..+${rr2*100:.0f}</b>\n\n"
+    text += _levels_block(direction, entry, sl, tp1, tp2, be_trigger=be_trig) + "\n"
     text += _zones_block(signal)
     if forecast:
         text += f"🔮 <b>Прогноз руху:</b> <i>{_esc(forecast)}</i>\n"
@@ -175,15 +181,16 @@ def format_tabular_order_opened(pos: dict, compact_for_photo: bool = False) -> s
     entry, sl = pos.get("entry_price", 0), pos.get("sl", 0)
     tp1 = pos.get("tp1", pos.get("tp", 0))
     tp2 = pos.get("tp2", pos.get("tp", 0))
-    tp3 = pos.get("tp3")
+    be_trig = pos.get("be_trigger")
     conf = float(pos.get("quant_score", 0) or 0) * 100
-    rr = pos.get("tp2_rr", 1.85)
+    rr1 = float(pos.get("tp1_rr", 3.0))
+    rr2 = float(pos.get("tp2_rr", 4.8))
     forecast = pos.get("forecast_ua", "")
 
-    text = _header(direction, sym, "🛒 BYBIT DEMO  ·  ОРДЕР + ПРОГНОЗ")
+    text = _header(direction, sym, "🛒 BYBIT DEMO  ·  ОРДЕР 1:3 → 1:5")
     if conf > 0:
-        text += f"🧠 AI: <b>{conf:.0f}%</b>  ·  ⚖️ R:R <b>1:{_esc(rr)}</b>  ·  🛡 Ризик ≤ <b>$200</b>\n\n"
-    text += _levels_block(direction, entry, sl, tp1, tp2, tp3) + "\n"
+        text += f"🧠 AI: <b>{conf:.0f}%</b>  ·  📐 Шкала: <b>1:{rr1:.1f} → 1:{rr2:.1f}</b>  ·  💵 Ризик <b>~$100</b> → Ціль <b>+${rr1*100:.0f}..+${rr2*100:.0f}</b>\n\n"
+    text += _levels_block(direction, entry, sl, tp1, tp2, be_trigger=be_trig) + "\n"
     text += _zones_block(pos)
     if forecast:
         text += f"🔮 <b>Прогноз руху:</b> <i>{_esc(forecast)}</i>\n"
@@ -238,12 +245,24 @@ def format_tabular_virtual_opened(pos: dict) -> str:
 
 def format_tabular_tp1(pos: dict) -> str:
     sym = _sym(pos.get("symbol"))
-    text = _header(pos.get("direction", "LONG"), sym, "🎉 TP1 ДОСЯГНУТО  ·  +40% ЗАФІКСОВАНО В ПЛЮС!")
+    stage = pos.get("stage", "TP1_3R_HIT")
+    if stage == "BE_LOCK":
+        text = _header(pos.get("direction", "LONG"), sym, "🔒 БЕЗУБИТОК +1.35R АКТИВОВАНО  ·  100% ЇДЕ ДО 1:3 ТА 1:5!")
+        text += (
+            "<blockquote>"
+            f"💹 Поточна ціна   <code>{format_price(pos.get('current_price', 0))}</code>\n"
+            f"🛡 Новий Стоп Б/У <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(+$22 захищено, 0% зрізано!)</i>\n"
+            f"🎯 Наступна ціль  <code>{format_price(pos.get('tp1', 0))}</code>  <i>(1:3.0 = +$300 темп)</i>"
+            "</blockquote>"
+        )
+        return text
+
+    text = _header(pos.get("direction", "LONG"), sym, "🎯 ЦІЛЬ 1:3.0 ВЗЯТО!  ·  +60% ЗАФІКСОВАНО В ВЕЛИКИЙ ПЛЮС!")
     text += (
         "<blockquote>"
-        f"💹 Поточна ціна  <code>{format_price(pos.get('current_price', 0))}</code>\n"
-        f"🎯 Рівень TP1    <code>{format_price(pos.get('tp1', 0))}</code>\n"
-        f"🛡 Стоп у +0.18R <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(60% у Роботі → TP2/Runner)</i>"
+        f"💹 Поточна ціна     <code>{format_price(pos.get('current_price', 0))}</code>\n"
+        f"🎯 Взятий TP1 (1:3) <code>{format_price(pos.get('tp1', 0))}</code>  <i>(60% у кишені!)</i>\n"
+        f"🛡 Стоп Runner +2R  <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(40% летить до 1:5!)</i>"
         "</blockquote>"
     )
     return text

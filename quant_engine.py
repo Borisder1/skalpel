@@ -142,11 +142,10 @@ def _score_rr_quality(entry: float, sl: float, tp1: float, tp2: float, direction
     rr1 = reward1 / risk
     rr2 = reward2 / risk
 
-    # V10.2: Калібровано під реальні TP R:R (1.0/1.5)
-    # RR1 >= 1.0 і RR2 >= 1.5 = хороший сетап
-    score1 = _clamp(rr1 / 1.5)          # 0-1.5 RR → 0.0-1.0
-    score2 = _clamp(rr2 / 2.5)          # 0-2.5 RR → 0.0-1.0
-    return _clamp(score1 * 0.4 + score2 * 0.6)
+    # V16.0: Калібровано під TradingView Ruler 1:3.0 (TP1) та 1:4.8 (TP2)
+    score1 = _clamp(rr1 / 3.0)          # 3.0R → 1.0
+    score2 = _clamp(rr2 / 4.8)          # 4.8R → 1.0
+    return _clamp(score1 * 0.45 + score2 * 0.55)
 
 
 def _score_volume(rel_vol: float, vol_threshold: float) -> float:

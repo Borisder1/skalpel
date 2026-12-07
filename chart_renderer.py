@@ -1,18 +1,17 @@
 """
-SKALPEL V15.0 — Надлегкий Генератор Графіків та Прогнозу Траєкторії для Telegram (Pillow)
-=========================================================================================
-Працює за ~0.02 сек і споживає <2 МБ RAM (повністю замінює важкий matplotlib на Render 512MB).
-Малює:
-- Останні 45 свічок + золоту EMA(20) + сходинковий Supertrend
-- Зони 4H Supply / Demand та зону Ретесту FVG/POC
-- Напівпрозорі блоки Risk/Reward (Entry -> SL, TP1, TP2, TP3)
-- Пунктирну прогнозну траєкторію зі стрілкою (очікуваний рух ринку: Ретест -> TP1 -> TP2 -> TP3)
+SKALPEL V16.0 — Генератор Графіків TradingView Ruler (1:3 до 1:5) та Траєкторії для Telegram
+===========================================================================================
+Працює за ~0.03 сек і споживає <2 МБ RAM (повністю замінює важкий matplotlib на Render 512MB).
+Малює як шкала Long/Short Position у TradingView:
+- Вузький структурний Stop-Loss (-1.0R | Ризик ~$100)
+- Лінію переводу в Безубиток (+1.35R | 0% зрізання об'єму)
+- Ціль TP1 (1:3.0 | темп +$300) та Макро-ціль TP2 (1:4.6..1:5.0 | темп +$460..+$500)
+- Пунктирну прогнозну траєкторію руху ринку
 """
 
 import io
 import math
 import pandas as pd
-import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -75,17 +74,17 @@ def render_signal_chart_png(
     key_zones: dict = None,
     quant_score: float = 0.78,
 ) -> bytes:
-    """Генерує PNG-байт-масив графіка сигналу з прогнозом траєкторії руху ринку."""
+    """Генерує PNG-байт-масив графіка зі шкалою TradingView Ruler 1:3 — 1:5 та прогнозом траєкторії."""
     if df is None or len(df) < 12:
         return b""
 
-    W, H = 960, 560
-    HEADER_H = 52
-    PAD_TOP = 68
+    W, H = 980, 580
+    HEADER_H = 54
+    PAD_TOP = 70
     PAD_BOT = 36
     PAD_LEFT = 18
-    AXIS_W = 136
-    FUTURE_W = 215  # Простір справа для відображення зон R:R та стрілки прогнозу руху
+    AXIS_W = 152
+    FUTURE_W = 225
 
     plot_df = df.tail(46).reset_index(drop=True)
     opens = plot_df["open"].astype(float).values
@@ -99,7 +98,10 @@ def render_signal_chart_png(
     sl = float(sl)
     tp1 = float(tp1)
     tp2 = float(tp2)
-    tp3_val = float(tp3) if tp3 else (entry + (tp2 - entry) * 1.35)
+    risk_abs = max(abs(entry - sl), 1e-10)
+    rr1_val = abs(tp1 - entry) / risk_abs
+    rr2_val = abs(tp2 - entry) / risk_abs
+    be_trig_p = (entry + risk_abs * 1.35) if is_long else (entry - risk_abs * 1.35)
 
     kz = key_zones or {}
     retest_lvl = float(kz.get("retest_level") or ((entry + sl) * 0.5))
@@ -107,17 +109,14 @@ def render_signal_chart_png(
     sup_lvl = float(kz.get("sup_level") or 0.0)
     pd_zone = str(kz.get("pd_zone") or "EQUILIBRIUM")
     range_pct = kz.get("range_pct", 50)
-    mtf_bull = kz.get("mtf_bull_count", 4)
-    mtf_bear = kz.get("mtf_bear_count", 4)
-    mtf_aligned = mtf_bull if is_long else mtf_bear
+    mtf_aligned = kz.get("mtf_bull_count", 4) if is_long else kz.get("mtf_bear_count", 4)
 
-    # Визначаємо діапазон цін по свічках + SL/TP, щоб усе ідеально помістилося на екрані
-    important_prices = list(highs) + list(lows) + [entry, sl, tp1, tp2, tp3_val]
+    important_prices = list(highs) + list(lows) + [entry, sl, tp1, tp2]
     p_min_raw = min(important_prices)
     p_max_raw = max(important_prices)
     span = max(p_max_raw - p_min_raw, entry * 0.005, 1e-9)
-    p_min = p_min_raw - span * 0.09
-    p_max = p_max_raw + span * 0.09
+    p_min = p_min_raw - span * 0.08
+    p_max = p_max_raw + span * 0.08
 
     plot_h = H - PAD_TOP - PAD_BOT
     candles_w = W - PAD_LEFT - AXIS_W - FUTURE_W
@@ -128,12 +127,10 @@ def render_signal_chart_png(
         ratio = (float(price) - p_min) / max(p_max - p_min, 1e-12)
         return int(PAD_TOP + plot_h * (1.0 - max(0.0, min(1.0, ratio))))
 
-    # Базове полотно RGBA для красивих напівпрозорих зон R:R
     base = Image.new("RGBA", (W, H), (7, 11, 18, 255))
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw_bg = ImageDraw.Draw(base)
     draw_ov = ImageDraw.Draw(overlay)
-
     font = ImageFont.load_default()
 
     # 1. Сітка та права шкала
@@ -149,8 +146,8 @@ def render_signal_chart_png(
 
     draw_bg.line([(axis_x0, HEADER_H), (axis_x0, H)], fill=(32, 46, 68, 255), width=1)
 
-    # 2. Зони 4H Supply / Demand (якщо в межах екрана)
-    band_px = max(6, int(plot_h * 0.028))
+    # 2. Зони 4H Supply / Demand
+    band_px = max(6, int(plot_h * 0.026))
     if res_lvl > 0 and p_min <= res_lvl <= p_max:
         ry = y_of(res_lvl)
         draw_ov.rectangle([(PAD_LEFT, ry - band_px), (axis_x0, ry + band_px)], fill=(255, 59, 105, 28))
@@ -161,42 +158,43 @@ def render_signal_chart_png(
         draw_ov.rectangle([(PAD_LEFT, sy - band_px), (axis_x0, sy + band_px)], fill=(0, 245, 212, 26))
         _draw_dashed_line(draw_ov, (PAD_LEFT, sy), (axis_x0, sy), (0, 245, 212, 130), width=1, dash_len=5, gap_len=5)
 
-    # 3. Напівпрозорі блоки Risk / Reward справа від поточної свічки (як у TimeToTrade AI / TradingView)
+    # 3. Шкала TradingView Long/Short Position Tool (Вузький червоний ризик -$100 проти великого зеленого заробітку 1:3..1:5!)
     y_entry = y_of(entry)
     y_sl = y_of(sl)
+    y_be = y_of(be_trig_p)
     y_tp1 = y_of(tp1)
     y_tp2 = y_of(tp2)
-    y_tp3 = y_of(tp3_val)
 
-    # Червона зона Стоп-Лосу
+    # Червоний прямокутник ризику (-1R = -$100)
     draw_ov.rectangle(
-        [(future_x0 - 6, min(y_entry, y_sl)), (axis_x0 - 4, max(y_entry, y_sl))],
-        fill=(255, 59, 105, 42),
-        outline=(255, 59, 105, 115),
+        [(future_x0 - 4, min(y_entry, y_sl)), (axis_x0 - 4, max(y_entry, y_sl))],
+        fill=(255, 59, 105, 55),
+        outline=(255, 59, 105, 145),
     )
-    # Зелена/Бірюзова зона Тейк-Профітів (Entry -> TP3)
+    # Великий зелений прямокутник прибутку (1:3 -> 1:5 = +$300..+$500)
     draw_ov.rectangle(
-        [(future_x0 - 6, min(y_entry, y_tp3)), (axis_x0 - 4, max(y_entry, y_tp3))],
-        fill=(0, 245, 212, 30),
-        outline=(0, 245, 212, 95),
+        [(future_x0 - 4, min(y_entry, y_tp2)), (axis_x0 - 4, max(y_entry, y_tp2))],
+        fill=(0, 230, 118, 34),
+        outline=(0, 245, 212, 125),
     )
-    # Підсвітка зони Ретесту FVG
-    if p_min <= retest_lvl <= p_max:
-        y_ret = y_of(retest_lvl)
-        draw_ov.rectangle([(future_x0 - 30, y_ret - 6), (axis_x0 - 4, y_ret + 6)], fill=(0, 187, 249, 48))
 
     base = Image.alpha_composite(base, overlay)
     draw = ImageDraw.Draw(base)
 
-    # 4. Малюємо свічки + EMA(20)
+    # Підпис співвідношення всередині шкали TradingView Ruler
+    mid_profit_y = int((y_entry + y_tp2) / 2)
+    ruler_tag = f"R:R 1:{rr2_val:.1f} (+${rr2_val*100:.0f})"
+    draw.rectangle([(future_x0 + 8, mid_profit_y - 10), (future_x0 + 136, mid_profit_y + 9)], fill=(8, 22, 24, 230), outline=(0, 245, 212, 180))
+    draw.text((future_x0 + 14, mid_profit_y - 6), ruler_tag, fill=(0, 245, 212, 255), font=font)
+
+    # 4. Свічки + EMA(20)
     step_x = candles_w / max(n, 1)
     body_w = max(3, int(step_x * 0.64))
-
     ema_pts = []
     alpha = 2.0 / 21.0
     ema_val = float(closes[0])
-
     last_cx = PAD_LEFT
+
     for i in range(n):
         cx = int(PAD_LEFT + i * step_x + step_x * 0.5)
         last_cx = cx
@@ -206,31 +204,24 @@ def render_signal_chart_png(
 
         bull = c_p >= o_p
         col = (0, 245, 212, 255) if bull else (255, 59, 105, 255)
-        yh = y_of(h_p)
-        yl = y_of(l_p)
-        yo = y_of(o_p)
-        yc = y_of(c_p)
-
+        yh, yl, yo, yc = y_of(h_p), y_of(l_p), y_of(o_p), y_of(c_p)
         draw.line([(cx, yh), (cx, yl)], fill=col, width=1)
-        top_b = min(yo, yc)
-        bot_b = max(yo, yc)
+        top_b, bot_b = min(yo, yc), max(yo, yc)
         if bot_b - top_b < 2:
             bot_b = top_b + 2
         draw.rectangle([(cx - body_w // 2, top_b), (cx + body_w // 2, bot_b)], fill=col)
 
     if len(ema_pts) >= 2:
-        draw.line(ema_pts, fill=(245, 184, 74, 210), width=2)
+        draw.line(ema_pts, fill=(245, 184, 74, 215), width=2)
 
-    # 5. Лінії рівнів ордера в майбутній області
+    # 5. Лінії рівнів шкали 1:3 — 1:5
     levels_spec = [
-        (tp3_val, f"TP3 {_fmt_price(tp3_val)}", (245, 184, 74, 255), True),
-        (tp2, f"TP2 {_fmt_price(tp2)}", (0, 187, 249, 255), True),
-        (tp1, f"TP1 {_fmt_price(tp1)}", (0, 230, 118, 255), True),
+        (tp2, f"1:{rr2_val:.1f} {_fmt_price(tp2)}", (245, 184, 74, 255), True),
+        (tp1, f"1:{rr1_val:.1f} {_fmt_price(tp1)}", (0, 230, 118, 255), True),
+        (be_trig_p, f"BE+1.3R {_fmt_price(be_trig_p)}", (0, 187, 249, 255), True),
         (entry, f"ENTRY {_fmt_price(entry)}", (255, 255, 255, 255), False),
-        (sl, f"STOP {_fmt_price(sl)}", (255, 59, 105, 255), False),
+        (sl, f"SL-$100 {_fmt_price(sl)}", (255, 59, 105, 255), False),
     ]
-    if p_min <= retest_lvl <= p_max and abs(retest_lvl - entry) > span * 0.025:
-        levels_spec.append((retest_lvl, f"RETEST {_fmt_price(retest_lvl)}", (0, 245, 212, 255), True))
 
     for price_v, _, col_v, dashed in levels_spec:
         yy = y_of(price_v)
@@ -239,22 +230,25 @@ def render_signal_chart_png(
         else:
             draw.line([(last_cx, yy), (axis_x0, yy)], fill=col_v, width=2)
 
-    # 6. ПРОГНОЗНА ТРАЄКТОРІЯ РУХУ РИНКУ (Пунктирний маршрут зі стрілками у зоні Future)
+    # 6. Прогнозна траєкторія руху до 1:3 та 1:5
     traj_col = (0, 245, 212, 255) if is_long else (255, 59, 105, 255)
     p0 = (last_cx, y_entry)
-    # Якщо рівень ретесту лежить між входом і стопом — показуємо ймовірний тест зони FVG перед імпульсом
-    has_pullback_leg = (is_long and sl < retest_lvl < entry) or ((not is_long) and entry < retest_lvl < sl)
-    if has_pullback_leg:
-        p1 = (last_cx + int(FUTURE_W * 0.22), y_of(retest_lvl))
-        p2 = (last_cx + int(FUTURE_W * 0.50), y_tp1)
-        p3 = (last_cx + int(FUTURE_W * 0.76), y_tp2)
-        p4 = (last_cx + int(FUTURE_W * 0.94), y_tp3)
-        waypoints = [p0, p1, p2, p3, p4]
+    has_pullback = (is_long and sl < retest_lvl < entry) or ((not is_long) and entry < retest_lvl < sl)
+    if has_pullback:
+        waypoints = [
+            p0,
+            (last_cx + int(FUTURE_W * 0.20), y_of(retest_lvl)),
+            (last_cx + int(FUTURE_W * 0.46), y_be),
+            (last_cx + int(FUTURE_W * 0.72), y_tp1),
+            (last_cx + int(FUTURE_W * 0.94), y_tp2),
+        ]
     else:
-        p1 = (last_cx + int(FUTURE_W * 0.35), y_tp1)
-        p2 = (last_cx + int(FUTURE_W * 0.68), y_tp2)
-        p3 = (last_cx + int(FUTURE_W * 0.93), y_tp3)
-        waypoints = [p0, p1, p2, p3]
+        waypoints = [
+            p0,
+            (last_cx + int(FUTURE_W * 0.34), y_be),
+            (last_cx + int(FUTURE_W * 0.66), y_tp1),
+            (last_cx + int(FUTURE_W * 0.93), y_tp2),
+        ]
 
     for k in range(len(waypoints) - 1):
         _draw_dashed_line(draw, waypoints[k], waypoints[k + 1], traj_col, width=3, dash_len=8, gap_len=5)
@@ -262,7 +256,7 @@ def render_signal_chart_png(
     for wp in waypoints[:-1]:
         draw.ellipse([(wp[0] - 4, wp[1] - 4), (wp[0] + 4, wp[1] + 4)], fill=(245, 184, 74, 255))
 
-    # 7. Бейджі цін на правій осі (із захистом від накладання)
+    # 7. Праві бейджі цін
     sorted_badges = sorted(levels_spec, key=lambda item: y_of(item[0]))
     placed_ys = []
     for price_v, label_txt, col_v, _ in sorted_badges:
@@ -273,26 +267,25 @@ def render_signal_chart_png(
         by = max(HEADER_H + 8, min(H - 16, by))
         placed_ys.append(by)
         draw.rectangle([(axis_x0 + 3, by - 8), (W - 4, by + 9)], fill=(16, 25, 40, 255), outline=col_v, width=1)
-        draw.text((axis_x0 + 7, by - 5), label_txt[:19], fill=col_v, font=font)
+        draw.text((axis_x0 + 6, by - 5), label_txt[:22], fill=col_v, font=font)
 
-    # 8. Верхня шапка (Cyber-Gold Header)
+    # 8. Верхня шапка з розрахунком на $100 ризику
     draw.rectangle([(0, 0), (W, HEADER_H)], fill=(11, 17, 28, 255))
-    draw.line([(0, HEADER_H), (W, HEADER_H)], fill=(245, 184, 74, 150), width=1)
+    draw.line([(0, HEADER_H), (W, HEADER_H)], fill=(245, 184, 74, 160), width=1)
 
     clean_sym = str(symbol).replace("/USDT:USDT", "USDT").replace(":USDT", "").replace("/", "")
     side_txt = "LONG (BUY)" if is_long else "SHORT (SELL)"
     side_bg = (0, 245, 212, 255) if is_long else (255, 59, 105, 255)
-    draw.rectangle([(14, 12), (118, 39)], fill=side_bg)
-    draw.text((24, 20), side_txt, fill=(5, 10, 16, 255), font=font)
+    draw.rectangle([(14, 13), (118, 40)], fill=side_bg)
+    draw.text((24, 21), side_txt, fill=(5, 10, 16, 255), font=font)
 
     hdr_info = (
-        f"SKALPEL V15  |  {clean_sym} (15m)  |  AI Score: {quant_score*100:.0f}%  |  "
-        f"MTF: {mtf_aligned}/5  |  Zone: {pd_zone} ({range_pct}%)"
+        f"SKALPEL V16  |  {clean_sym} 15m  |  R:R 1:{rr1_val:.1f} -> 1:{rr2_val:.1f}  |  "
+        f"Risk $100 -> Profit +${rr1_val*100:.0f}..+${rr2_val*100:.0f}  |  MTF {mtf_aligned}/5 ({pd_zone})"
     )
-    draw.text((130, 20), hdr_info, fill=(238, 242, 246, 255), font=font)
+    draw.text((128, 21), hdr_info, fill=(238, 242, 246, 255), font=font)
 
-    # Нижній підпис легенди
-    footer_txt = "EMA 20 (Gold)  |  Dashed Arrow = Projected SMC Path (Retest -> TP1 40% -> TP2 40% -> TP3 20%)"
+    footer_txt = f"TradingView Ruler: Stop -$100 (-1R)  |  BE Lock at +1.35R (0% cut)  |  TP1 1:{rr1_val:.1f} (60%)  |  TP2 1:{rr2_val:.1f} (40% Runner)"
     draw.text((18, H - 22), footer_txt, fill=(127, 146, 171, 255), font=font)
 
     out = io.BytesIO()

@@ -313,10 +313,10 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
     adx_adaptive_factor = config.get("adx_adaptive_factor", 0.7)
     vol_mult = config.get("vol_mult", config.get("vol_multiplier_min", 1.0))
     vol_min = float(config.get("vol_min", config.get("vol_multiplier_min", vol_mult)))
-    fvg_min_size = config.get("fvg_min_size", 0.06)
-    sl_atr_mult = config.get("sl_atr_mult", 1.5)
-    tp1_rr = config.get("tp1_rr", 0.70)
-    tp2_rr = config.get("tp2_rr", 1.45)
+    fvg_min_size = config.get("fvg_min_size", 0.05)
+    sl_atr_mult = config.get("sl_atr_mult", 0.95)
+    tp1_rr = config.get("tp1_rr", 3.0)
+    tp2_rr = config.get("tp2_rr", 4.8)
 
     for i in range(n):
         adx_lb = max(0, i - adx_adaptive_window + 1)
@@ -459,8 +459,10 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
                 fvg_bot = h[i - 2] if bull_fvg else (smc.ob.low if (smc and smc.ob.valid and not np.isnan(smc.ob.low)) else swing_low)
 
                 entry_price = float(c[i])
-                raw_sl = min(float(fvg_bot) - atr[i] * 0.25, entry_price - atr[i] * sl_atr_mult)
-                risk = float(np.clip(entry_price - raw_sl, atr[i] * 1.0, atr[i] * 2.0))
+                # V16 TradingView Structural Stop: вузький стоп чітко за кордоном FVG/Order Block (+0.18 ATR буфер), без штучного роздування до 2 ATR!
+                struct_sl = float(fvg_bot) - atr[i] * 0.18
+                struct_dist = entry_price - struct_sl if struct_sl < entry_price else atr[i] * sl_atr_mult
+                risk = float(np.clip(struct_dist, atr[i] * 0.68, atr[i] * 1.25))
                 sl_price = float(entry_price - risk)
                 tp1_price = float(entry_price + risk * tp1_rr)
                 tp2_price = float(entry_price + risk * tp2_rr)
@@ -482,8 +484,9 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
                 fvg_top = l[i - 2] if bear_fvg else (smc.ob.high if (smc and smc.ob.valid and not np.isnan(smc.ob.high)) else swing_high)
 
                 entry_price = float(c[i])
-                raw_sl = max(float(fvg_top) + atr[i] * 0.25, entry_price + atr[i] * sl_atr_mult)
-                risk = float(np.clip(raw_sl - entry_price, atr[i] * 1.0, atr[i] * 2.0))
+                struct_sl = float(fvg_top) + atr[i] * 0.18
+                struct_dist = struct_sl - entry_price if struct_sl > entry_price else atr[i] * sl_atr_mult
+                risk = float(np.clip(struct_dist, atr[i] * 0.68, atr[i] * 1.25))
                 sl_price = float(entry_price + risk)
                 tp1_price = float(entry_price - risk * tp1_rr)
                 tp2_price = float(entry_price - risk * tp2_rr)

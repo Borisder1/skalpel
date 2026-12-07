@@ -352,26 +352,27 @@ def format_signal(signal: dict) -> str:
     )
 
 
-def calc_dynamic_tp(direction: str, entry: float, sl: float, adx: float, rel_vol: float, is_impulse: bool, default_tp1_rr: float = 0.95, default_tp2_rr: float = 1.85):
+def calc_dynamic_tp(direction: str, entry: float, sl: float, adx: float, rel_vol: float, is_impulse: bool, default_tp1_rr: float = 3.00, default_tp2_rr: float = 4.80):
     risk = max(abs(entry - sl), 1e-10)
     
-    # V14.3 Покращена математика маточікування (усунення перекосу AvgWin < AvgLoss на SUI/BTW):
-    # TP1 = 0.95R..1.05R (фіксація 40% + стоп у +0.18R профіт-лок), TP2 = 1.85R..2.10R (основний профіт 60%).
+    # V16.0 TradingView Asymmetric Ruler Model (Ризик $100 -> Заробіток 1:3 до 1:5 = +$300..+$500!):
+    # Жодних ранніх зрізань по $28! На +1.35R переводимо 100% об'єму в Безубиток (+0.22R),
+    # на TP1 (1:3.0) фіксуємо 60% великого профіту, а 40% Runner іде до TP2 (1:4.6..1:5.0)!
     if adx >= 25.0 and is_impulse:
-        tp1_rr = 1.05
-        tp2_rr = 2.10
-        regime_label = f"🚀 ТРЕНД PRO (ADX {adx:.1f})"
-        reasoning = f"Сильний тренд (ADX={adx:.1f}). Фіксація 40% на TP1 ({tp1_rr:.2f}R → стоп у +0.18R), 60% тягнемо до TP2 ({tp2_rr:.2f}R)."
-    elif adx < 18.0 or rel_vol < 0.85:
-        tp1_rr = 0.85
-        tp2_rr = 1.65
-        regime_label = f"⚡ СКАЛЬП PRO (ADX {adx:.1f})"
-        reasoning = f"Помірний імпульс (ADX={adx:.1f}). Надійний TP1={tp1_rr:.2f}R (40% + стоп у +Б/У), TP2={tp2_rr:.2f}R."
+        tp1_rr = 3.20
+        tp2_rr = 5.00
+        regime_label = f"🚀 ТРЕНД 1:5 (ADX {adx:.1f})"
+        reasoning = f"Сильний тренд (ADX={adx:.1f}). Б/У на +1.35R (0% зрізу), фіксація 60% на 1:{tp1_rr:.1f} (+${tp1_rr*100:.0f} темп), 40% Runner до 1:{tp2_rr:.1f} (+${tp2_rr*100:.0f} темп)."
+    elif adx < 18.0 or rel_vol < 0.80:
+        tp1_rr = 2.80
+        tp2_rr = 4.20
+        regime_label = f"🎯 СТРУКТУРА 1:4.2 (ADX {adx:.1f})"
+        reasoning = f"Чиста структура SMC (ADX={adx:.1f}). Б/У на +1.35R, основна ціль 1:{tp1_rr:.1f}, макро-ціль 1:{tp2_rr:.1f}."
     else:
-        tp1_rr = 0.95
-        tp2_rr = 1.85
-        regime_label = f"🎯 СТАНДАРТ PRO (ADX {adx:.1f})"
-        reasoning = f"Збалансований R:R V14.3: TP1={tp1_rr:.2f}R (40% у плюс + стоп у +0.18R), TP2={tp2_rr:.2f}R."
+        tp1_rr = 3.00
+        tp2_rr = 4.60
+        regime_label = f"💎 СТАНДАРТ 1:3 → 1:4.6 (ADX {adx:.1f})"
+        reasoning = f"Модель TradingView Ruler: Ризик ~$100 → Б/У на +1.35R → TP1 1:{tp1_rr:.1f} (60%) → TP2 1:{tp2_rr:.1f} (40%)."
 
     if direction == "LONG":
         tp1_price = entry + risk * tp1_rr
@@ -767,25 +768,25 @@ def validate_trade_levels(direction: str, entry: float, sl: float, tp1: float, t
 
 def _get_recent_equity_shield_multiplier() -> float:
     """
-    V15 Anti-Martingale Equity Shield:
-    Якщо останні 2 закриті реальні угоди поспіль були в мінус — тимчасово знижуємо ризик на 38% (~$112 замість $182),
-    поки перша ж плюсова угода не поверне ринок у синхронізацію.
+    V16 Gentle Anti-Martingale Shield:
+    Тільки якщо останні 3 закриті реальні угоди поспіль були в мінус — м'яко знижуємо ризик на 20% (~$78 замість $96),
+    щоб базові угоди завжди мали повноцінну одиницю ризику 1R = ~$100 (і приносили +$300..+$500 на 1:3..1:5!).
     """
     try:
         from db_logger import get_db_conn
         with get_db_conn() as conn:
             rows = conn.execute(
-                "SELECT pnl FROM trades WHERE status IN ('WIN', 'LOSS') ORDER BY id DESC LIMIT 2"
+                "SELECT pnl FROM trades WHERE status IN ('WIN', 'LOSS') ORDER BY id DESC LIMIT 3"
             ).fetchall()
-            if len(rows) >= 2 and float(rows[0][0] or 0) < 0 and float(rows[1][0] or 0) < 0:
-                return 0.62
+            if len(rows) >= 3 and all(float(r[0] or 0) < 0 for r in rows):
+                return 0.80
     except Exception:
         pass
     return 1.0
 
 
-def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pct, leverage=3.0, max_position_notional_pct=30.0, max_trade_risk_usd=182.0, tp3=None):
-    """Виставляє ордер на Bybit Demo з Fee-Adjusted лімітом ризику (мінус суворо <= $200 разом із комісією) та захистом maxMktOrderQty."""
+def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pct, leverage=3.0, max_position_notional_pct=30.0, max_trade_risk_usd=96.0, tp3=None):
+    """Виставляє ордер на Bybit Demo з фіксованим ризиком 1R = ~$100 (разом із комісією) та цілями 1:3 - 1:5."""
     try:
         levels_ok, levels_reason = validate_trade_levels(direction, entry, sl, tp1, tp2)
         if not levels_ok:
@@ -826,24 +827,24 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
         if free_usdt <= 0:
             free_usdt = 10000.0 # Дефолтний умовний демо-баланс
 
-        # 2. V15 Інституційний розрахунок об'єму: враховуємо комісію тейкера Bybit в обидва боки + прослизання (0.15% від ціни),
-        # щоб навіть на коротких стопах сумарний мінус ФІЗИЧНО НЕ ПЕРЕВИЩУВАВ $195-$200!
+        # 2. V16 Фіксований Ризик 1R = ~$100 (з урахуванням точної комісії тейкера Bybit 0.11% в обидва боки):
+        # Якщо стоп — втрачаємо рівно ~$95..$100. Якщо ціль 1:3..1:5 — заробляємо +$300..+$500!
         price_diff = abs(entry - sl)
         if price_diff <= 0:
             return None
 
-        fee_and_slippage_per_unit = float(entry) * 0.0015
-        effective_loss_per_unit = price_diff + fee_and_slippage_per_unit
+        fee_per_unit = float(entry) * 0.0011
+        effective_loss_per_unit = price_diff + fee_per_unit
 
         risk_pct = min(max(float(risk_pct), 0.1), 2.0)
         risk_amount = free_usdt * (risk_pct / 100.0)
 
-        max_trade_risk = min(float(max_trade_risk_usd or 182.0), 195.0)
+        max_trade_risk = min(float(max_trade_risk_usd or 96.0), 105.0)
         shield_mult = _get_recent_equity_shield_multiplier()
         effective_cap = max_trade_risk * shield_mult
         if risk_amount > effective_cap:
-            shield_note = " [Equity Shield -38% після 2 SL]" if shield_mult < 1.0 else ""
-            print(f"[{datetime.now()}] 🛡️ Risk capped (з комісіями ≤$200): {risk_amount:.2f}$ -> {effective_cap:.2f}${shield_note}")
+            shield_note = " [Shield -20% після 3 SL]" if shield_mult < 1.0 else ""
+            print(f"[{datetime.now()}] 🛡️ 1R Risk Unit (≤$100 з комісією): {risk_amount:.2f}$ -> {effective_cap:.2f}${shield_note}")
             risk_amount = effective_cap
 
         qty = risk_amount / effective_loss_per_unit
@@ -888,8 +889,8 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
             
         side = 'buy' if direction == "LONG" else 'sell'
         
-        # Ставимо на біржі фінальний тейк на TP3 (щоб 20% Runner міг летіти далі після часткових закриттів 40% на TP1 і 40% на TP2!)
-        final_tp = float(tp3) if (tp3 and float(tp3) > 0) else float(tp2)
+        # Ставимо на біржі фінальний тейк на TP2 (1:4.6..1:5.0 макро-ціль!), щоб 40% Runner дожимав повний тренд 1:5!
+        final_tp = float(tp2)
         params = {
             'takeProfit': exchange.price_to_precision(symbol, final_tp),
             'stopLoss': exchange.price_to_precision(symbol, sl),
@@ -1027,24 +1028,51 @@ def safe_cancel_order(exchange, order_id, symbol):
 
 
 def cancel_stale_orders(exchange, config: dict):
-    """Скасовує лімітні ордери, що висять занадто довго або пробили SL до входу."""
+    """
+    Скасовує ТІЛЬКИ невиконані вхідні лімітні ордери (не чіпаючи StopLoss / TakeProfit умовні ордери активних позицій!).
+    Усуває критичний баг ZRO/USDT, коли через 90 хв скасовувався біржовий TP/SL відкритої позиції!
+    """
     open_orders = get_open_orders(exchange)
     if not open_orders:
         return
-        
+
+    try:
+        active_pos_symbols = {p.get("symbol") for p in (get_open_positions(exchange) or []) if p.get("symbol")}
+    except Exception:
+        active_pos_symbols = set()
+
     max_age_sec = int(config.get("max_order_age_seconds", 7200))
     now_ts = time.time()
-    
-    # Отримуємо тикери для перевірки ціни
-    symbols_to_check = list(set(o.get("symbol") for o in open_orders if o.get("symbol")))
+
+    # Відсіюємо захисні TP/SL ордери (reduceOnly, stopOrderType, stopPrice, або монети з вже відкритою позицією)
+    entry_orders = []
+    for o in open_orders:
+        sym = o.get("symbol")
+        info = o.get("info") or {}
+        is_protective = bool(
+            sym in active_pos_symbols
+            or o.get("reduceOnly")
+            or str(info.get("reduceOnly", "")).lower() == "true"
+            or o.get("stopPrice")
+            or o.get("triggerPrice")
+            or info.get("stopOrderType")
+            or info.get("triggerPrice")
+        )
+        if not is_protective:
+            entry_orders.append(o)
+
+    if not entry_orders:
+        return
+
+    symbols_to_check = list(set(o.get("symbol") for o in entry_orders if o.get("symbol")))
     tickers = {}
     if symbols_to_check:
         try:
             tickers = exchange.fetch_tickers(symbols_to_check)
         except Exception as e:
             print(f"[{datetime.now()}] ⚠️ Помилка отримання тикерів для перевірки SL: {e}")
-            
-    for o in open_orders:
+
+    for o in entry_orders:
         symbol = o.get("symbol")
         order_id = o.get("id")
         timestamp = o.get("timestamp")  # milliseconds
@@ -1187,10 +1215,10 @@ def manage_active_positions(exchange, positions: list, config: dict) -> list:
                         should_close = True
                         close_reason = f"макс. таймаут {age_seconds/3600:.1f} год (PnL: {unrealized_pnl:+.2f} USDT)"
 
-                # V14 Reversal Protection (Захист від розвороту ринку проти позиції):
-                # Якщо позиція в просадці (<= -90$) понад 30 хв і на 15m відбувся підтверджений злам структури (CHoCH) проти нас —
-                # закриваємо достроково, не чекаючи повного стопа -250$..-400$!
-                if not should_close and unrealized_pnl <= -90.0 and (age_seconds is None or age_seconds >= 1800):
+                # V16 Reversal Protection (пропорційно до 1R = $100):
+                # Якщо позиція в просадці (<= -55$) понад 30 хв і на 15m відбувся підтверджений злам структури (CHoCH) проти нас —
+                # ріжемо достроково, не чекаючи повного стопа -$100!
+                if not should_close and unrealized_pnl <= -55.0 and (age_seconds is None or age_seconds >= 1800):
                     try:
                         from async_scanner import fetch_klines_rest
                         rev_raw = fetch_klines_rest(symbol, "15m", 10)
@@ -1307,8 +1335,14 @@ def sync_open_trades(exchange, config: dict):
                 except Exception as e_timeout:
                     print(f"[{datetime.now()}] ⚠️ Помилка перевірки таймауту для {symbol}: {e_timeout}")
 
-            # 0. Перевіряємо та переводимо реальну позицію в безубиток при досягненні TP1
-            if not is_virtual and t.get("breakeven_activated", 0) == 0:
+            # 0. V16 ФАЗА 1 (+1.35R Free-Ride Shield): БЕЗ зрізання об'єму (100% контракту їде до 1:3 та 1:5!)
+            # Як тільки ціна пройшла +1.35R від входу — переводимо стоп у +0.22R безубиток, щоб угода вже фізично не могла дати мінус!
+            sl_db = float(t.get("stop_loss") or 0.0)
+            tp1_db = float(t.get("take_profit_1") or 0.0)
+            tp2_db = float(t.get("take_profit_2") or 0.0)
+            risk_1r = abs(entry_price - sl_db) if sl_db > 0 else (abs(tp1_db - entry_price) / 3.0 if tp1_db > 0 else entry_price * 0.01)
+
+            if not is_virtual and int(t.get("breakeven_activated", 0) or 0) == 0:
                 symbol_positions = [p for p in positions if p.get("symbol") == symbol]
                 side_target = "buy" if direction == "LONG" else "sell"
                 matching_pos = None
@@ -1318,41 +1352,19 @@ def sync_open_trades(exchange, config: dict):
                         matching_pos = pos
                     elif side in {"sell", "short"} and side_target == "sell":
                         matching_pos = pos
-                        
+
                 if matching_pos:
                     current_price = float(matching_pos.get("markPrice") or matching_pos.get("info", {}).get("markPrice") or 0.0)
-                    tp1 = t.get("take_profit_1") or (entry_price * 1.02 if direction == "LONG" else entry_price * 0.98)
-                    if current_price > 0 and tp1 > 0:
-                        activated = False
-                        if direction == "LONG" and current_price >= tp1:
-                            activated = True
-                        elif direction == "SHORT" and current_price <= tp1:
-                            activated = True
-                            
-                        if activated:
-                            print(f"[{datetime.now()}] 🎉 TP1 досягнуто для реальної позиції {symbol} ({current_price}). Переводимо в +0.18R профіт-лок та закриваємо 40% об'єму.")
-                            contracts = float(matching_pos.get("contracts") or matching_pos.get("info", {}).get("size") or 0.0)
-                            if contracts > 0:
-                                qty_to_close = contracts * 0.40
-                                qty_str = exchange.amount_to_precision(symbol, qty_to_close)
-                                qty_val = float(qty_str)
-                                if qty_val > 0:
-                                    close_side = "sell" if direction == "LONG" else "buy"
-                                    try:
-                                        print(f"[{datetime.now()}] 📤 Закриваємо 40% ({qty_val}) позиції {symbol} ринковим ордером (60% іде до TP2).")
-                                        safe_api_call(
-                                            exchange.create_order,
-                                            symbol=symbol,
-                                            type='market',
-                                            side=close_side,
-                                            amount=qty_val
-                                        )
-                                    except Exception as e_close:
-                                        print(f"[{datetime.now()}] ⚠️ Не вдалося закрити 40% позиції {symbol}: {e_close}")
-                                        
-                            # Ставимо SL у солідний плюсовий безубиток (+0.18 відстані до TP1), щоб покрити всі комісії та зберегти профіт!
-                            be_offset = abs(tp1 - entry_price) * 0.18
+                    be_trigger_rr = float(config.get("be_trigger_rr", 1.35))
+                    be_trigger_price = (entry_price + risk_1r * be_trigger_rr) if direction == "LONG" else (entry_price - risk_1r * be_trigger_rr)
+                    if current_price > 0 and risk_1r > 0:
+                        reached_be_trigger = (direction == "LONG" and current_price >= be_trigger_price) or (
+                            direction == "SHORT" and current_price <= be_trigger_price
+                        )
+                        if reached_be_trigger:
+                            be_offset = risk_1r * 0.22
                             be_price = (entry_price + be_offset) if direction == "LONG" else (entry_price - be_offset)
+                            print(f"[{datetime.now()}] 🔒 +1.35R досягнуто для {symbol} ({current_price}). Ставимо Б/У +0.22R ({be_price:.5f}), 100% позиції їде до 1:3 та 1:5!")
                             set_bybit_position_sl(exchange, symbol, direction, be_price)
                             update_breakeven_status(symbol=symbol, order_id=order_id, status=1)
                             send_tp1_notification(
@@ -1362,13 +1374,15 @@ def sync_open_trades(exchange, config: dict):
                                     "symbol": symbol,
                                     "direction": direction,
                                     "current_price": current_price,
-                                    "tp1": tp1,
+                                    "tp1": tp1_db or be_trigger_price,
                                     "entry_price": entry_price,
                                     "be_price": be_price,
+                                    "stage": "BE_LOCK",
                                 },
                             )
 
-            # 0.5. V15 Каскадна фіксація TP2 (ще 40% у кишеню -> залишається 20% Runner зі стопом на TP1!)
+            # 0.5. V16 ФАЗА 2 (TP1 = 1:3.0 Досягнуто!): Фіксуємо 60% великого профіту (+$180 на $100 ризику),
+            # а стоп для 40% Runner-а підтягуємо на +2.0R (+$80 гарантовано), відпускаючи його до TP2 (1:4.6..1:5.0)!
             elif not is_virtual and int(t.get("breakeven_activated", 0) or 0) == 1:
                 symbol_positions = [p for p in positions if p.get("symbol") == symbol]
                 side_target = "buy" if direction == "LONG" else "sell"
@@ -1381,29 +1395,36 @@ def sync_open_trades(exchange, config: dict):
                         matching_pos = pos
                 if matching_pos:
                     current_price = float(matching_pos.get("markPrice") or matching_pos.get("info", {}).get("markPrice") or 0.0)
-                    tp2 = float(t.get("take_profit_2") or 0.0)
-                    tp1 = float(t.get("take_profit_1") or entry_price)
-                    if current_price > 0 and tp2 > 0:
-                        hit_tp2 = (direction == "LONG" and current_price >= tp2) or (direction == "SHORT" and current_price <= tp2)
-                        if hit_tp2:
+                    if current_price > 0 and tp1_db > 0:
+                        hit_tp1 = (direction == "LONG" and current_price >= tp1_db) or (direction == "SHORT" and current_price <= tp1_db)
+                        if hit_tp1:
                             contracts = float(matching_pos.get("contracts") or matching_pos.get("info", {}).get("size") or 0.0)
                             if contracts > 0:
-                                # Із залишку 60% закриваємо 2/3 (= 40% початкового об'єму), залишаючи 20% Runner до TP3!
-                                qty_str = exchange.amount_to_precision(symbol, contracts * 0.66)
+                                qty_str = exchange.amount_to_precision(symbol, contracts * 0.60)
                                 qty_val = float(qty_str)
                                 if qty_val > 0:
                                     close_side = "sell" if direction == "LONG" else "buy"
                                     try:
+                                        print(f"[{datetime.now()}] 🎯 TP1 (1:3.0) взято для {symbol}! Фіксуємо 60% ({qty_val}), 40% Runner іде до 1:5!")
                                         safe_api_call(exchange.create_order, symbol=symbol, type='market', side=close_side, amount=qty_val)
-                                    except Exception as e_tp2:
-                                        print(f"[{datetime.now()}] ⚠️ Помилка часткової фіксації TP2 {symbol}: {e_tp2}")
-                            # Підтягуємо стоп 20% Runner-а прямо на рівень TP1 (гарантований великий плюс!)
-                            set_bybit_position_sl(exchange, symbol, direction, tp1)
+                                    except Exception as e_tp1_close:
+                                        print(f"[{datetime.now()}] ⚠️ Помилка часткової фіксації 1:3 {symbol}: {e_tp1_close}")
+                            lock_2r = (entry_price + risk_1r * 2.0) if direction == "LONG" else (entry_price - risk_1r * 2.0)
+                            set_bybit_position_sl(exchange, symbol, direction, lock_2r)
                             update_breakeven_status(symbol=symbol, order_id=order_id, status=2)
-                            send_telegram_message(
-                                f"🚀 <b>TP2 ДОСЯГНУТО | {symbol.replace('/USDT:USDT','')} ({direction})</b>\n"
-                                f"Зафіксовано ще <b>+40%</b> об'єму по <code>{current_price}</code>!\n"
-                                f"Залишок <b>20% Runner</b> переведено зі стопом у профіт на TP1 (<code>{tp1}</code>) → тягнемо до TP3!"
+                            send_tp1_notification(
+                                TELEGRAM_BOT_TOKEN,
+                                TELEGRAM_CHAT_ID,
+                                {
+                                    "symbol": symbol,
+                                    "direction": direction,
+                                    "current_price": current_price,
+                                    "tp1": tp1_db,
+                                    "tp2": tp2_db,
+                                    "entry_price": entry_price,
+                                    "be_price": lock_2r,
+                                    "stage": "TP1_3R_HIT",
+                                },
                             )
 
             # 1. Перевіряємо, чи є активна позиція по цьому символу
@@ -1982,8 +2003,8 @@ def run_bot():
                             risk_pct=calculate_kelly_risk(float(CONFIG["risk_pct"]), sig.get("quant_score", 0.65)),
                             leverage=CONFIG.get("leverage", 3.0),
                             max_position_notional_pct=CONFIG.get("max_position_notional_pct", 25.0),
-                            max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 182.0),
-                            tp3=sig.get("tp3"),
+                            max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 96.0),
+                            tp3=sig.get("tp2"),
                         )
                         if order:
                             log_trade(
@@ -2101,7 +2122,7 @@ def run_bot():
                 _ma = sum(_vols[:-1]) / max(len(_vols) - 1, 1)
                 if _ma > 0:
                     batch_rel_vols.append(_vols[-1] / _ma)
-        floating_vol_floor = float(np.clip(np.percentile(batch_rel_vols, 42), 0.45, 0.78)) if len(batch_rel_vols) >= 8 else float(CONFIG.get("vol_multiplier_min", 0.55))
+        floating_vol_floor = float(np.clip(np.percentile(batch_rel_vols, 35), 0.42, 0.68)) if len(batch_rel_vols) >= 8 else float(CONFIG.get("vol_multiplier_min", 0.50))
         CONFIG["vol_multiplier_min"] = min(float(CONFIG.get("vol_multiplier_min", 0.65)), floating_vol_floor)
         CONFIG["vol_mult"] = CONFIG["vol_multiplier_min"]
 
@@ -2300,17 +2321,28 @@ def run_bot():
                             last_setup_bars[symbol] = birth_bar.timestamp
                             continue
 
-                        sl_mult_cfg = float(CONFIG.get("sl_atr_mult", 1.5))
+                        # 3. V16 TradingView Structural Stop-Loss (вузький стоп за FVG/OB без штучного розтягування до 2 ATR!):
+                        sl_mult_cfg = float(CONFIG.get("sl_atr_mult", 0.95))
                         if direction == "LONG":
-                            raw_dist = max(live_price - float(setup.sl), atr_v * sl_mult_cfg)
-                            sl_dist = float(np.clip(raw_dist, atr_v * 1.0, atr_v * 2.1))
+                            raw_struct = (live_price - float(setup.sl)) if float(setup.sl) < live_price else (atr_v * sl_mult_cfg)
+                            sl_dist = float(np.clip(raw_struct, atr_v * 0.68, atr_v * 1.25))
                             setup.entry = live_price
                             setup.sl = live_price - sl_dist
+                            wall_room_r = (dist_res * atr_v) / max(sl_dist, 1e-10)
+                            if wall_room_r < 2.2 and int(key_zones.get("res_touches", 1)) >= 2 and adx_v < 26.0:
+                                print(f"[{datetime.now()}] 📐 Мало простору до 4H Опору ({wall_room_r:.1f}R < 2.2R для моделі 1:3): пропускаємо {symbol} LONG")
+                                last_setup_bars[symbol] = birth_bar.timestamp
+                                continue
                         else:
-                            raw_dist = max(float(setup.sl) - live_price, atr_v * sl_mult_cfg)
-                            sl_dist = float(np.clip(raw_dist, atr_v * 1.0, atr_v * 2.1))
+                            raw_struct = (float(setup.sl) - live_price) if float(setup.sl) > live_price else (atr_v * sl_mult_cfg)
+                            sl_dist = float(np.clip(raw_struct, atr_v * 0.68, atr_v * 1.25))
                             setup.entry = live_price
                             setup.sl = live_price + sl_dist
+                            wall_room_r = (dist_sup * atr_v) / max(sl_dist, 1e-10)
+                            if wall_room_r < 2.2 and int(key_zones.get("sup_touches", 1)) >= 2 and adx_v < 26.0:
+                                print(f"[{datetime.now()}] 📐 Мало простору до 4H Підтримки ({wall_room_r:.1f}R < 2.2R для моделі 1:3): пропускаємо {symbol} SHORT")
+                                last_setup_bars[symbol] = birth_bar.timestamp
+                                continue
 
                         is_htf_bullish = bool(getattr(birth_bar, "is_htf_bullish", False))
                         is_htf_bearish = bool(getattr(birth_bar, "is_htf_bearish", False))
@@ -2351,7 +2383,9 @@ def run_bot():
                         direction_str = "LONG 🟢" if setup.dir == 1 else "SHORT 🔴"
 
                         risk_abs = abs(setup.entry - setup.sl)
-                        tp3_rr = 2.40 if adx_v >= 25.0 else 2.10
+                        be_trig_rr = float(CONFIG.get("be_trigger_rr", 1.35))
+                        be_trig_p = (setup.entry + risk_abs * be_trig_rr) if direction == "LONG" else (setup.entry - risk_abs * be_trig_rr)
+                        tp3_rr = max(float(tp2_rr), 5.00 if adx_v >= 25.0 else 4.80)
                         tp3_p = (setup.entry + risk_abs * tp3_rr) if direction == "LONG" else (setup.entry - risk_abs * tp3_rr)
                         from async_scanner import fetch_derivatives_snapshot
                         deriv_snap = fetch_derivatives_snapshot(symbol)
@@ -2361,6 +2395,8 @@ def run_bot():
                             "symbol": symbol,
                             "entry": setup.entry,
                             "sl": setup.sl,
+                            "be_trigger": be_trig_p,
+                            "be_trigger_rr": be_trig_rr,
                             "tp1": setup.tp1,
                             "tp2": setup.tp2,
                             "tp3": tp3_p,
@@ -2368,6 +2404,7 @@ def run_bot():
                             "tp1_rr": tp1_rr,
                             "tp2_rr": tp2_rr,
                             "tp3_rr": tp3_rr,
+                            "risk_usd": 100,
                             "tp_regime": tp_regime,
                             "tp_reasoning": tp_reason,
                             "key_zones": key_zones,
@@ -2631,8 +2668,8 @@ def run_bot():
                                 risk_pct=calculate_kelly_risk(float(CONFIG["risk_pct"]), conf),
                                 leverage=CONFIG.get("leverage", 3.0),
                                 max_position_notional_pct=CONFIG.get("max_position_notional_pct", 25.0),
-                                max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 182.0),
-                                tp3=tp3_p,
+                                max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 96.0),
+                                tp3=setup.tp2,
                             )
                             if order:
                                 log_trade(
@@ -2643,7 +2680,7 @@ def run_bot():
                                     tp1=setup.tp1,
                                     tp2=setup.tp2,
                                     fib=CONFIG.get("fib_level", 0.5),
-                                    sl_mult=CONFIG.get("sl_atr_mult", 1.5),
+                                    sl_mult=CONFIG.get("sl_atr_mult", 0.95),
                                     order_id=order.get("id"),
                                     quant_score=conf,
                                     factors_snapshot=factors_snapshot,
@@ -2655,11 +2692,15 @@ def run_bot():
                                     "entry_price": setup.entry,
                                     "qty": order.get("amount") or order.get("qty") or order.get("_bot_amount") or "N/A",
                                     "sl": setup.sl,
+                                    "be_trigger": be_trig_p,
+                                    "be_trigger_rr": be_trig_rr,
                                     "tp": setup.tp2,
                                     "tp1": setup.tp1,
                                     "tp2": setup.tp2,
                                     "tp3": tp3_p,
+                                    "tp1_rr": tp1_rr,
                                     "tp2_rr": tp2_rr,
+                                    "risk_usd": 100,
                                     "key_zones": key_zones,
                                     "derivatives": deriv_snap,
                                     "quant_score": conf,
