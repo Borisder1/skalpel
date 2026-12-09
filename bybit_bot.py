@@ -459,18 +459,17 @@ def extract_usdt_equity(balance: dict, fallback: float = 10000.0) -> float:
 
 
 def build_runtime_config(base_config: dict, dry_cycles_without_setups: int) -> dict:
-    """Поступово послаблює фільтри, якщо ринок довго без сигналів."""
+    """V16.1: М'яка адаптація тільки після повних 15-30 хв тиші (36+ циклів по 25с), без просідання в шум ADX<14."""
     cfg = dict(base_config)
 
-    if dry_cycles_without_setups >= 3:
-        cfg["vol_mult"] = max(0.85, float(cfg.get("vol_mult", 1.1)) - 0.1)
-    if dry_cycles_without_setups >= 5:
-        cfg["fvg_min_size"] = max(0.05, float(cfg.get("fvg_min_size", 0.2)) - 0.05)
-    if dry_cycles_without_setups >= 7:
-        cfg["adx_thresh"] = max(8, int(cfg.get("adx_thresh", 15)) - 2)
-    if dry_cycles_without_setups >= 10:
-        cfg["adx_min"] = max(10.0, float(cfg.get("adx_min", 12.0)) - 0.5)
-        cfg["vol_multiplier_min"] = max(0.7, float(cfg.get("vol_multiplier_min", cfg.get("vol_mult", 1.0))) - 0.05)
+    if dry_cycles_without_setups >= 36:
+        cfg["vol_mult"] = max(0.75, float(cfg.get("vol_mult", 0.90)) - 0.05)
+    if dry_cycles_without_setups >= 54:
+        cfg["fvg_min_size"] = max(0.05, float(cfg.get("fvg_min_size", 0.08)) - 0.02)
+    if dry_cycles_without_setups >= 72:
+        cfg["adx_thresh"] = max(14, int(cfg.get("adx_thresh", 16)) - 1)
+        cfg["adx_min"] = max(14.0, float(cfg.get("adx_min", 14.0)))
+        cfg["vol_multiplier_min"] = max(0.65, float(cfg.get("vol_multiplier_min", cfg.get("vol_mult", 0.85))) - 0.05)
 
     return cfg
 
@@ -852,10 +851,12 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
         qty = risk_amount / effective_loss_per_unit
         leverage = min(max(float(leverage), 1.0), 10.0)
         max_position_notional_pct = min(max(float(max_position_notional_pct), 1.0), 100.0)
-        max_notional = free_usdt * (max_position_notional_pct / 100.0) * leverage
+        # V16.1 Hard Notional Cap (~$11,040 при 1R=$96): унеможливлює роздування плеча на мікро-ATR і великі прослизання типу ZEC -$238!
+        hard_notional_cap = max(2500.0, float(max_trade_risk) * 115.0)
+        max_notional = min(free_usdt * (max_position_notional_pct / 100.0) * leverage, hard_notional_cap)
         if entry > 0 and qty * entry > max_notional:
             qty = max_notional / entry
-            print(f"[{datetime.now()}] 🧯 Qty capped by notional limit: {symbol} max_notional={max_notional:.2f} USDT")
+            print(f"[{datetime.now()}] 🧯 Qty capped by V16.1 notional shield: {symbol} max_notional={max_notional:.2f} USDT")
         
         # Отримуємо специфікації монети та форматуємо ціну/кількість до точності біржі
         price_str = exchange.price_to_precision(symbol, entry)
@@ -1344,7 +1345,8 @@ def sync_open_trades(exchange, config: dict):
             tp2_db = float(t.get("take_profit_2") or 0.0)
             risk_1r = abs(entry_price - sl_db) if sl_db > 0 else (abs(tp1_db - entry_price) / 3.0 if tp1_db > 0 else entry_price * 0.01)
 
-            if not is_virtual and int(t.get("breakeven_activated", 0) or 0) == 0:
+            be_stage = int(t.get("breakeven_activated", 0) or 0)
+            if not is_virtual and be_stage == 0:
                 symbol_positions = [p for p in positions if p.get("symbol") == symbol]
                 side_target = "buy" if direction == "LONG" else "sell"
                 matching_pos = None
@@ -1369,6 +1371,7 @@ def sync_open_trades(exchange, config: dict):
                             print(f"[{datetime.now()}] 🔒 +1.35R досягнуто для {symbol} ({current_price}). Ставимо Б/У +0.22R ({be_price:.5f}), 100% позиції їде до 1:3 та 1:5!")
                             set_bybit_position_sl(exchange, symbol, direction, be_price)
                             update_breakeven_status(symbol=symbol, order_id=order_id, status=1)
+                            be_stage = 1
                             send_tp1_notification(
                                 TELEGRAM_BOT_TOKEN,
                                 TELEGRAM_CHAT_ID,
@@ -1385,7 +1388,7 @@ def sync_open_trades(exchange, config: dict):
 
             # 0.5. V16 ФАЗА 2 (TP1 = 1:3.0 Досягнуто!): Фіксуємо 60% великого профіту (+$180 на $100 ризику),
             # а стоп для 40% Runner-а підтягуємо на +2.0R (+$80 гарантовано), відпускаючи його до TP2 (1:4.6..1:5.0)!
-            elif not is_virtual and int(t.get("breakeven_activated", 0) or 0) == 1:
+            if not is_virtual and be_stage == 1:
                 symbol_positions = [p for p in positions if p.get("symbol") == symbol]
                 side_target = "buy" if direction == "LONG" else "sell"
                 matching_pos = None
@@ -1487,12 +1490,14 @@ def sync_open_trades(exchange, config: dict):
                     try:
                         closed_pnl_records = fetch_closed_pnl_bybit(exchange, symbol)
                         if closed_pnl_records:
-                            # V12.1: Сумуємо всі часткові закриття цієї позиції (50% TP1 + 50% TP2/BE) після часу відкриття
+                            # V16.1 CRITICAL FIX: Ніколи не беремо старий запис closed_pnl_records[-1] до відкриття угоди!
+                            # Це усуває фантомні дублікати вчорашніх збитків (AVAX -110.83 x2, AKE -110.63 x2, ERA -55.11 x2).
                             trade_open_ms = 0
+                            age_s = 999.0
                             try:
                                 trade_dt = datetime.strptime(t.get("timestamp", ""), "%Y-%m-%d %H:%M:%S")
                                 age_s = (datetime.now() - trade_dt).total_seconds()
-                                trade_open_ms = int((time.time() - age_s - 120) * 1000)
+                                trade_open_ms = int((time.time() - age_s - 60) * 1000)
                             except Exception:
                                 trade_open_ms = 0
                             matching_records = [
@@ -1500,7 +1505,10 @@ def sync_open_trades(exchange, config: dict):
                                 if int(r.get("createdTime") or r.get("updatedTime") or 0) >= trade_open_ms
                             ] if trade_open_ms > 0 else []
                             if not matching_records:
-                                matching_records = [closed_pnl_records[-1]]
+                                if age_s < 95:
+                                    # Bybit індексує closed-pnl 5-30 секунд — чекаємо наступний цикл замість копіювання старої угоди
+                                    return
+                                raise ValueError("no matching Bybit closed_pnl after trade_open_ms")
                             actual_pnl = sum(float(r.get("closedPnl") or 0.0) for r in matching_records)
                             latest_pnl = matching_records[-1]
                             exit_price = float(latest_pnl.get("avgExitPrice") or entry_price)
@@ -1535,15 +1543,16 @@ def sync_open_trades(exchange, config: dict):
                                 })
                             except Exception as e_tg_close:
                                 print(f"[{datetime.now()}] ⚠️ Помилка відправки закриття в ТГ: {e_tg_close}")
-                            # V9.1: Progressive auto-blacklist after loss
+                            # V16.1: Швидкий 12-годинний бан вже після 2 збитків за 24г (замість 3), щоб не годувати пилку (AVAX, AKE, FHE, HYPE)
                             if actual_pnl < 0:
                                 _daily_loss_counter["count"] += 1
                                 _loss_count = get_symbol_loss_count(symbol, hours=24)
-                                if _loss_count >= 3:
-                                    ban_info = blacklist_symbol(symbol, f"{_loss_count} збитків за 24г")
+                                if _loss_count >= 2:
+                                    ban_hrs = 12 if _loss_count == 2 else None
+                                    ban_info = blacklist_symbol(symbol, f"{_loss_count} збитків за 24г", hours=ban_hrs)
                                     send_telegram_message(
                                         f"🚫 <b>{symbol}</b> заблоковано на {ban_info['hours']}г "
-                                        f"(рівень {ban_info['level']}): {_loss_count} збитків"
+                                        f"(рівень {ban_info['level']}): {_loss_count} збитків за 24г"
                                     )
                             return
                     except Exception as e:
@@ -1862,12 +1871,21 @@ def run_bot():
             time.sleep(60)
             continue
         
-        # V9.0: Regime Filter — інформування без штучного завищення порогів (Path A)
+        # V16.1: Активований захист від MANIPULATION / VOLATILE та Снайпер-фільтр для CHOP!
+        regime_name = "UNKNOWN"
         try:
             regime_result = check_market_regime(exchange)
             regime_name = regime_result.get('regime', 'UNKNOWN')
-            if not regime_result.get("allow_trading", True):
-                print(f"[{datetime.now()}] ℹ️ BTC Regime: {regime_name} (моніторинг без блокування)")
+            if regime_name in ("MANIPULATION", "VOLATILE"):
+                print(f"[{datetime.now()}] 🛡️ BTC Regime Shield ({regime_name}): блокуємо нові входи під час вертольотів/маніпуляцій! Супроводжуємо відкриті угоди.")
+                try:
+                    sync_open_trades(exchange, CONFIG)
+                except Exception:
+                    pass
+                time.sleep(30)
+                continue
+            elif not regime_result.get("allow_trading", True):
+                print(f"[{datetime.now()}] 🎯 BTC Regime: {regime_name} — активовано CHOP Sniper Mode (тільки сильні лідери ADX≥20, VOL≥0.90, Score≥0.80)")
                 try:
                     sync_open_trades(exchange, CONFIG)
                 except Exception:
@@ -2323,11 +2341,13 @@ def run_bot():
                             last_setup_bars[symbol] = birth_bar.timestamp
                             continue
 
-                        # 3. V16 TradingView Structural Stop-Loss (вузький стоп за FVG/OB без штучного розтягування до 2 ATR!):
-                        sl_mult_cfg = float(CONFIG.get("sl_atr_mult", 0.95))
+                        # 3. V16.1 TradingView Structural Stop-Loss (коридор 0.85..1.35 ATR і мінімум 0.60% від ціни проти шумових шпильок!):
+                        sl_mult_cfg = float(CONFIG.get("sl_atr_mult", 1.05))
+                        min_sl_floor = max(atr_v * 0.85, live_price * 0.0060)
+                        max_sl_ceil = max(min_sl_floor, atr_v * 1.35)
                         if direction == "LONG":
                             raw_struct = (live_price - float(setup.sl)) if float(setup.sl) < live_price else (atr_v * sl_mult_cfg)
-                            sl_dist = float(np.clip(raw_struct, atr_v * 0.68, atr_v * 1.25))
+                            sl_dist = float(np.clip(raw_struct, min_sl_floor, max_sl_ceil))
                             setup.entry = live_price
                             setup.sl = live_price - sl_dist
                             wall_room_r = (dist_res * atr_v) / max(sl_dist, 1e-10)
@@ -2337,7 +2357,7 @@ def run_bot():
                                 continue
                         else:
                             raw_struct = (float(setup.sl) - live_price) if float(setup.sl) > live_price else (atr_v * sl_mult_cfg)
-                            sl_dist = float(np.clip(raw_struct, atr_v * 0.68, atr_v * 1.25))
+                            sl_dist = float(np.clip(raw_struct, min_sl_floor, max_sl_ceil))
                             setup.entry = live_price
                             setup.sl = live_price + sl_dist
                             wall_room_r = (dist_sup * atr_v) / max(sl_dist, 1e-10)
@@ -2345,6 +2365,26 @@ def run_bot():
                                 print(f"[{datetime.now()}] 📐 Мало простору до 4H Підтримки ({wall_room_r:.1f}R < 2.2R для моделі 1:3): пропускаємо {symbol} SHORT")
                                 last_setup_bars[symbol] = birth_bar.timestamp
                                 continue
+
+                        # 4. V16.1 Anti-Chop, Night Dead-Zone (18:00-07:00 UTC) & Short-Squeeze Sniper Gates:
+                        utc_hr = datetime.now(timezone.utc).hour
+                        is_dead_hours = (utc_hr >= 18 or utc_hr < 7)
+                        aligned_mtf_now = mtf_bull if direction == "LONG" else mtf_bear
+
+                        if regime_name == "CHOP" and (adx_v < 20.0 or vol_v < 0.90 or aligned_mtf_now < 4):
+                            print(f"[{datetime.now()}] 🛑 CHOP Sniper Gate: Пропускаємо слабкий сетап {symbol} {direction} під час флету BTC (ADX={adx_v:.1f}, VOL={vol_v:.2f}, MTF={aligned_mtf_now}/5)")
+                            last_setup_bars[symbol] = birth_bar.timestamp
+                            continue
+
+                        if is_dead_hours and (adx_v < 18.0 or vol_v < 0.85 or aligned_mtf_now < 4):
+                            print(f"[{datetime.now()}] 🌙 Night Liquidity Shield ({utc_hr:02d}:00 UTC): Пропускаємо низьколіквідний нічний шум {symbol} {direction} (ADX={adx_v:.1f}, VOL={vol_v:.2f}, MTF={aligned_mtf_now}/5)")
+                            last_setup_bars[symbol] = birth_bar.timestamp
+                            continue
+
+                        if direction == "SHORT" and (adx_v < 18.0 or vol_v < 0.80 or (mtf_bear < 4 and _direction_bias != "BEARISH")):
+                            print(f"[{datetime.now()}] 🩸 Anti-Short-Squeeze Gate: Слабкий тиск продавців для SHORT {symbol} (ADX={adx_v:.1f}, VOL={vol_v:.2f}, MTF Bear={mtf_bear}/5, BTC={_direction_bias})")
+                            last_setup_bars[symbol] = birth_bar.timestamp
+                            continue
 
                         is_htf_bullish = bool(getattr(birth_bar, "is_htf_bullish", False))
                         is_htf_bearish = bool(getattr(birth_bar, "is_htf_bearish", False))
@@ -2451,7 +2491,13 @@ def run_bot():
                         if rs_alpha_bonus > 0:
                             rationale += " | ⚡ Лідирує над BTC (RS Alpha)"
                         factors_snapshot = quant_res["factors"]
-                        auto_thresh = float(CONFIG.get("auto_execute_confidence_threshold", 0.72))
+                        auto_thresh = float(CONFIG.get("auto_execute_confidence_threshold", 0.74))
+                        if regime_name == "CHOP":
+                            auto_thresh = max(auto_thresh, 0.80)
+                        if is_dead_hours:
+                            auto_thresh = max(auto_thresh, 0.78)
+                        if direction == "SHORT":
+                            auto_thresh = max(auto_thresh, 0.77)
 
                         # V14.3 ЗАХИСТ ВІД КОНТР-ТРЕНДУ ПРОТИ BTC (усуває серії LONG-стопів на падаючому BTC, як TRUMP/FIGHT/NEAR):
                         if _counter_trend:
