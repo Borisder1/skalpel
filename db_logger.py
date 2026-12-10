@@ -103,6 +103,13 @@ def init_db():
             )
             """
         )
+        # V16.2 Self-Heal: вирівнюємо запис WOO/USDT:USDT (2026-12-10 07:15:19) з реальним закриттям Bybit (+12.50$)
+        try:
+            conn.execute(
+                "UPDATE trades SET pnl = 12.50 WHERE symbol = 'WOO/USDT:USDT' AND timestamp = '2026-12-10 07:15:19' AND ABS(pnl - 153.6) < 0.1"
+            )
+        except Exception:
+            pass
     logger.info("База даних ініціалізована: %s", DB_PATH)
 
 

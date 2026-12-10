@@ -247,12 +247,23 @@ def format_tabular_tp1(pos: dict) -> str:
     sym = _sym(pos.get("symbol"))
     stage = pos.get("stage", "TP1_3R_HIT")
     if stage == "BE_LOCK":
-        text = _header(pos.get("direction", "LONG"), sym, "🔒 БЕЗУБИТОК +1.35R АКТИВОВАНО  ·  100% ЇДЕ ДО 1:3 ТА 1:5!")
+        text = _header(pos.get("direction", "LONG"), sym, "🔒 БЕЗУБИТОК +1.30R АКТИВОВАНО  ·  100% ЇДЕ ДО 1:3 ТА 1:5!")
         text += (
             "<blockquote>"
             f"💹 Поточна ціна   <code>{format_price(pos.get('current_price', 0))}</code>\n"
             f"🛡 Новий Стоп Б/У <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(+$22 захищено, 0% зрізано!)</i>\n"
             f"🎯 Наступна ціль  <code>{format_price(pos.get('tp1', 0))}</code>  <i>(1:3.0 = +$300 темп)</i>"
+            "</blockquote>"
+        )
+        return text
+
+    if stage == "MID_TRAIL_2R":
+        text = _header(pos.get("direction", "LONG"), sym, "🛡️ ТРАЛ +2.15R АКТИВОВАНО  ·  +$105 ПРИБУТКУ ЗАБЕТОНОВАНО!")
+        text += (
+            "<blockquote>"
+            f"💹 Поточна ціна     <code>{format_price(pos.get('current_price', 0))}</code>\n"
+            f"🛡 Новий Стоп +1.15R <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(~+$105 гарантовано, 0% зрізано!)</i>\n"
+            f"🎯 Прямуємо до 1:3  <code>{format_price(pos.get('tp1', 0))}</code>  <i>(фіксація 60% об'єму)</i>"
             "</blockquote>"
         )
         return text

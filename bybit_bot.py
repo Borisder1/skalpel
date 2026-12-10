@@ -967,10 +967,10 @@ def fetch_closed_pnl_bybit(exchange, symbol):
             'limit': 20
         }
         response = safe_api_call(exchange.private_get_v5_position_closed_pnl, params)
-        if response and isinstance(response, dict) and response.get('retCode') == 0:
+        if response and isinstance(response, dict) and str(response.get('retCode')) == '0':
             records = response.get('result', {}).get('list', [])
             if isinstance(records, list):
-                records.sort(key=lambda x: int(x.get("createdTime") or 0))
+                records.sort(key=lambda x: int(x.get("updatedTime") or x.get("createdTime") or 0))
                 return records
     except Exception as e:
         print(f"[{datetime.now()}] ⚠️ Помилка fetch_closed_pnl_bybit для {symbol}: {e}")
@@ -1276,6 +1276,10 @@ def manage_active_positions(exchange, positions: list, config: dict) -> list:
 
 import concurrent.futures
 
+# V16.2: Кеш часу першого виявлення закритої позиції (чекаємо до 65с на індексацію Bybit closed-pnl, щоб не брати приблизний fallback як у WOO)
+_PENDING_CLOSE_SYNC_TS = {}
+
+
 def sync_open_trades(exchange, config: dict):
     """Синхронізує відкриті угоди в базі даних з їх реальним статусом на Bybit."""
     try:
@@ -1359,16 +1363,16 @@ def sync_open_trades(exchange, config: dict):
 
                 if matching_pos:
                     current_price = float(matching_pos.get("markPrice") or matching_pos.get("info", {}).get("markPrice") or 0.0)
-                    be_trigger_rr = float(config.get("be_trigger_rr", 1.35))
+                    be_trigger_rr = float(config.get("be_trigger_rr", 1.30))
                     be_trigger_price = (entry_price + risk_1r * be_trigger_rr) if direction == "LONG" else (entry_price - risk_1r * be_trigger_rr)
                     if current_price > 0 and risk_1r > 0:
                         reached_be_trigger = (direction == "LONG" and current_price >= be_trigger_price) or (
                             direction == "SHORT" and current_price <= be_trigger_price
                         )
                         if reached_be_trigger:
-                            be_offset = risk_1r * 0.22
+                            be_offset = risk_1r * 0.25
                             be_price = (entry_price + be_offset) if direction == "LONG" else (entry_price - be_offset)
-                            print(f"[{datetime.now()}] 🔒 +1.35R досягнуто для {symbol} ({current_price}). Ставимо Б/У +0.22R ({be_price:.5f}), 100% позиції їде до 1:3 та 1:5!")
+                            print(f"[{datetime.now()}] 🔒 +{be_trigger_rr:.2f}R досягнуто для {symbol} ({current_price}). Ставимо Б/У +0.25R ({be_price:.5f}), 100% позиції їде до 1:3 та 1:5!")
                             set_bybit_position_sl(exchange, symbol, direction, be_price)
                             update_breakeven_status(symbol=symbol, order_id=order_id, status=1)
                             be_stage = 1
@@ -1386,9 +1390,47 @@ def sync_open_trades(exchange, config: dict):
                                 },
                             )
 
-            # 0.5. V16 ФАЗА 2 (TP1 = 1:3.0 Досягнуто!): Фіксуємо 60% великого профіту (+$180 на $100 ризику),
-            # а стоп для 40% Runner-а підтягуємо на +2.0R (+$80 гарантовано), відпускаючи його до TP2 (1:4.6..1:5.0)!
+            # 0.25. V16.2 ФАЗА 1.5 (+2.15R Mid-Ruler Profit Trail): БЕЗ зрізання об'єму фіксуємо стоп на +1.15R (~+$105 у кишені!),
+            # щоб угода, яка дійшла до +$210, ніколи не скочувалася назад до копійок +$12.50 (як WOO)!
             if not is_virtual and be_stage == 1:
+                symbol_positions = [p for p in positions if p.get("symbol") == symbol]
+                side_target = "buy" if direction == "LONG" else "sell"
+                matching_pos = None
+                for pos in symbol_positions:
+                    side = str(pos.get("side") or pos.get("info", {}).get("side", "")).lower()
+                    if side in {"buy", "long"} and side_target == "buy":
+                        matching_pos = pos
+                    elif side in {"sell", "short"} and side_target == "sell":
+                        matching_pos = pos
+                if matching_pos and risk_1r > 0:
+                    current_price = float(matching_pos.get("markPrice") or matching_pos.get("info", {}).get("markPrice") or 0.0)
+                    mid_trail_price = (entry_price + risk_1r * 2.15) if direction == "LONG" else (entry_price - risk_1r * 2.15)
+                    below_tp1 = (tp1_db <= 0) or ((direction == "LONG" and current_price < tp1_db) or (direction == "SHORT" and current_price > tp1_db))
+                    reached_mid = current_price > 0 and ((direction == "LONG" and current_price >= mid_trail_price) or (direction == "SHORT" and current_price <= mid_trail_price))
+                    if reached_mid:
+                        lock_115r = (entry_price + risk_1r * 1.15) if direction == "LONG" else (entry_price - risk_1r * 1.15)
+                        if below_tp1:
+                            print(f"[{datetime.now()}] 🛡️ +2.15R досягнуто для {symbol} ({current_price}). Підтягуємо стоп на +1.15R ({lock_115r:.5f}) (~+$105 гарантовано)!")
+                            set_bybit_position_sl(exchange, symbol, direction, lock_115r)
+                            update_breakeven_status(symbol=symbol, order_id=order_id, status=15)
+                            be_stage = 15
+                            send_tp1_notification(
+                                TELEGRAM_BOT_TOKEN,
+                                TELEGRAM_CHAT_ID,
+                                {
+                                    "symbol": symbol,
+                                    "direction": direction,
+                                    "current_price": current_price,
+                                    "tp1": tp1_db or mid_trail_price,
+                                    "entry_price": entry_price,
+                                    "be_price": lock_115r,
+                                    "stage": "MID_TRAIL_2R",
+                                },
+                            )
+
+            # 0.5. V16 ФАЗА 2 (TP1 = 1:3.0 Досягнуто!): Фіксуємо 60% великого профіту (+$180 на $100 ризику),
+            # а стоп для 40% Runner-а підтягуємо на +2.10R (+$80 гарантовано), відпускаючи його до TP2 (1:4.6..1:5.0)!
+            if not is_virtual and be_stage in (1, 15):
                 symbol_positions = [p for p in positions if p.get("symbol") == symbol]
                 side_target = "buy" if direction == "LONG" else "sell"
                 matching_pos = None
@@ -1414,7 +1456,7 @@ def sync_open_trades(exchange, config: dict):
                                         safe_api_call(exchange.create_order, symbol=symbol, type='market', side=close_side, amount=qty_val)
                                     except Exception as e_tp1_close:
                                         print(f"[{datetime.now()}] ⚠️ Помилка часткової фіксації 1:3 {symbol}: {e_tp1_close}")
-                            lock_2r = (entry_price + risk_1r * 2.0) if direction == "LONG" else (entry_price - risk_1r * 2.0)
+                            lock_2r = (entry_price + risk_1r * 2.10) if direction == "LONG" else (entry_price - risk_1r * 2.10)
                             set_bybit_position_sl(exchange, symbol, direction, lock_2r)
                             update_breakeven_status(symbol=symbol, order_id=order_id, status=2)
                             send_tp1_notification(
@@ -1486,75 +1528,83 @@ def sync_open_trades(exchange, config: dict):
                 was_filled = True
                 
             if was_filled:
+                trade_sync_key = str(order_id or f"{symbol}_{t.get('timestamp', '')}")
                 if not is_virtual:
+                    now_close_ts = time.time()
+                    if len(_PENDING_CLOSE_SYNC_TS) > 300:
+                        _PENDING_CLOSE_SYNC_TS.clear()
+                    first_close_seen = _PENDING_CLOSE_SYNC_TS.setdefault(trade_sync_key, now_close_ts)
+                    wait_elapsed = now_close_ts - first_close_seen
+
                     try:
                         closed_pnl_records = fetch_closed_pnl_bybit(exchange, symbol)
-                        if closed_pnl_records:
-                            # V16.1 CRITICAL FIX: Ніколи не беремо старий запис closed_pnl_records[-1] до відкриття угоди!
-                            # Це усуває фантомні дублікати вчорашніх збитків (AVAX -110.83 x2, AKE -110.63 x2, ERA -55.11 x2).
+                        trade_open_ms = 0
+                        try:
+                            trade_dt = datetime.strptime(t.get("timestamp", ""), "%Y-%m-%d %H:%M:%S")
+                            age_s = (datetime.now() - trade_dt).total_seconds()
+                            trade_open_ms = int((time.time() - age_s - 60) * 1000)
+                        except Exception:
                             trade_open_ms = 0
-                            age_s = 999.0
-                            try:
-                                trade_dt = datetime.strptime(t.get("timestamp", ""), "%Y-%m-%d %H:%M:%S")
-                                age_s = (datetime.now() - trade_dt).total_seconds()
-                                trade_open_ms = int((time.time() - age_s - 60) * 1000)
-                            except Exception:
-                                trade_open_ms = 0
-                            matching_records = [
-                                r for r in closed_pnl_records
-                                if int(r.get("createdTime") or r.get("updatedTime") or 0) >= trade_open_ms
-                            ] if trade_open_ms > 0 else []
-                            if not matching_records:
-                                if age_s < 95:
-                                    # Bybit індексує closed-pnl 5-30 секунд — чекаємо наступний цикл замість копіювання старої угоди
-                                    return
-                                raise ValueError("no matching Bybit closed_pnl after trade_open_ms")
-                            actual_pnl = sum(float(r.get("closedPnl") or 0.0) for r in matching_records)
-                            latest_pnl = matching_records[-1]
-                            exit_price = float(latest_pnl.get("avgExitPrice") or entry_price)
-                            status_outcome = "WIN" if actual_pnl >= 0 else "LOSS"
-                            
-                            # Самонавчання для Квантового Ядра
-                            factors_str = t.get("factors_snapshot")
-                            if factors_str:
-                                try:
-                                    factors_snap = json.loads(factors_str)
-                                    if factors_snap and status_outcome in ("WIN", "LOSS"):
-                                        learn_from_trade(factors_snap, status_outcome, actual_pnl)
-                                        # V11 Phase 8: Record for active features
-                                        import feature_manager
-                                        is_win = (status_outcome == "WIN")
-                                        for fname in feature_manager.manager.features.keys():
-                                            if feature_manager.manager.is_enabled(fname):
-                                                feature_manager.manager.record_result(fname, is_win)
-                                except Exception as e_learn:
-                                    print(f"[{datetime.now()}] ⚠️ Не вдалося запустити learn_from_trade: {e_learn}")
+                        matching_records = [
+                            r for r in (closed_pnl_records or [])
+                            if int(r.get("updatedTime") or r.get("createdTime") or 0) >= trade_open_ms
+                        ] if trade_open_ms > 0 else []
 
-                            update_trade_status(symbol=symbol, status=status_outcome, pnl=actual_pnl, order_id=order_id)
-                            print(f"[{datetime.now()}] 🎯 Угода {symbol} закрита: {status_outcome} PnL={actual_pnl:.4f} USDT")
+                        if not matching_records:
+                            if wait_elapsed < 65.0:
+                                # V16.2 CRITICAL FIX (WOO bug): чекаємо до 65с ПІСЛЯ закриття позиції, поки Bybit V5 проіндексує closed-pnl!
+                                print(f"[{datetime.now()}] ⏳ Чекаємо індексацію Bybit closed-pnl для {symbol} ({wait_elapsed:.0f}s/65s)...")
+                                return
+                            _PENDING_CLOSE_SYNC_TS.pop(trade_sync_key, None)
+                            raise ValueError("no matching Bybit closed_pnl after 65s post-close wait")
+
+                        _PENDING_CLOSE_SYNC_TS.pop(trade_sync_key, None)
+                        actual_pnl = sum(float(r.get("closedPnl") or 0.0) for r in matching_records)
+                        latest_pnl = matching_records[-1]
+                        exit_price = float(latest_pnl.get("avgExitPrice") or entry_price)
+                        status_outcome = "WIN" if actual_pnl >= 0 else "LOSS"
+                        
+                        # Самонавчання для Квантового Ядра
+                        factors_str = t.get("factors_snapshot")
+                        if factors_str:
                             try:
-                                send_position_closed(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, {
-                                    "symbol": symbol,
-                                    "side": "Buy" if direction == "LONG" else "Sell",
-                                    "entry_price": entry_price,
-                                    "exit_price": exit_price,
-                                    "pnl": actual_pnl,
-                                    "reason": "Bybit TP / SL виконано на біржі",
-                                })
-                            except Exception as e_tg_close:
-                                print(f"[{datetime.now()}] ⚠️ Помилка відправки закриття в ТГ: {e_tg_close}")
-                            # V16.1: Швидкий 12-годинний бан вже після 2 збитків за 24г (замість 3), щоб не годувати пилку (AVAX, AKE, FHE, HYPE)
-                            if actual_pnl < 0:
-                                _daily_loss_counter["count"] += 1
-                                _loss_count = get_symbol_loss_count(symbol, hours=24)
-                                if _loss_count >= 2:
-                                    ban_hrs = 12 if _loss_count == 2 else None
-                                    ban_info = blacklist_symbol(symbol, f"{_loss_count} збитків за 24г", hours=ban_hrs)
-                                    send_telegram_message(
-                                        f"🚫 <b>{symbol}</b> заблоковано на {ban_info['hours']}г "
-                                        f"(рівень {ban_info['level']}): {_loss_count} збитків за 24г"
-                                    )
-                            return
+                                factors_snap = json.loads(factors_str)
+                                if factors_snap and status_outcome in ("WIN", "LOSS"):
+                                    learn_from_trade(factors_snap, status_outcome, actual_pnl)
+                                    # V11 Phase 8: Record for active features
+                                    import feature_manager
+                                    is_win = (status_outcome == "WIN")
+                                    for fname in feature_manager.manager.features.keys():
+                                        if feature_manager.manager.is_enabled(fname):
+                                            feature_manager.manager.record_result(fname, is_win)
+                            except Exception as e_learn:
+                                print(f"[{datetime.now()}] ⚠️ Не вдалося запустити learn_from_trade: {e_learn}")
+
+                        update_trade_status(symbol=symbol, status=status_outcome, pnl=actual_pnl, order_id=order_id)
+                        print(f"[{datetime.now()}] 🎯 Угода {symbol} закрита (Bybit API точний PnL): {status_outcome} PnL={actual_pnl:.4f} USDT")
+                        try:
+                            send_position_closed(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, {
+                                "symbol": symbol,
+                                "side": "Buy" if direction == "LONG" else "Sell",
+                                "entry_price": entry_price,
+                                "exit_price": exit_price,
+                                "pnl": actual_pnl,
+                                "reason": "Bybit TP / SL виконано на біржі",
+                            })
+                        except Exception as e_tg_close:
+                            print(f"[{datetime.now()}] ⚠️ Помилка відправки закриття в ТГ: {e_tg_close}")
+                        # V16.1: Швидкий 12-годинний бан вже після 2 збитків за 24г (замість 3), щоб не годувати пилку (AVAX, AKE, FHE, HYPE)
+                        if actual_pnl < 0:
+                            _daily_loss_counter["count"] += 1
+                            _loss_count = get_symbol_loss_count(symbol, hours=24)
+                            if _loss_count >= 2:
+                                ban_hrs = 12 if _loss_count == 2 else None
+                                ban_info = blacklist_symbol(symbol, f"{_loss_count} збитків за 24г", hours=ban_hrs)
+                                send_telegram_message(
+                                    f"🚫 <b>{symbol}</b> заблоковано на {ban_info['hours']}г "
+                                    f"(рівень {ban_info['level']}): {_loss_count} збитків за 24г"
+                                )
+                        return
                     except Exception as e:
                         print(f"[{datetime.now()}] ⚠️ Помилка fetch_closed_pnl_bybit для {symbol}: {e}")
                     
@@ -1594,75 +1644,96 @@ def sync_open_trades(exchange, config: dict):
                         tp1 = _safe_float(t.get("take_profit_1"), entry_price * 1.02 if direction == "LONG" else entry_price * 0.98)
                         tp2 = _safe_float(t.get("take_profit_2"), entry_price * 1.05 if direction == "LONG" else entry_price * 0.95)
                         
-                        # Поточний статус безубитку та Stop Loss
-                        breakeven_activated = bool(t.get("breakeven_activated", 0) == 1)
+                        # V16.2 Точна 4-ступенева модель (BE +1.30R -> Mid +2.15R -> TP1 1:3.0 [60%] -> TP2 1:4.8 [40%]) для VIRTUAL та аварійного fallback:
+                        db_be_stage = int(t.get("breakeven_activated", 0) or 0)
                         sl_initial = _safe_float(t.get("stop_loss"), entry_price * 0.98 if direction == "LONG" else entry_price * 1.02)
-                        sl_current = float(entry_price) if breakeven_activated else sl_initial
-                        
-                        reached_tp1 = False
-                        reached_tp2 = False
-                        reached_sl = False
-                        
-                        # Хронологічний перебір свічок (усунення Lookahead Bias)
-                        for _, row in ohlcv.iterrows():
-                            h_val = float(row["high"])
-                            l_val = float(row["low"])
-                            
-                            if direction == "LONG":
-                                # 1. Спочатку Stop Loss
-                                if l_val <= sl_current:
-                                    reached_sl = True
-                                    break
-                                # 2. Потім TP1 (безубиток)
-                                if not breakeven_activated and not reached_tp1 and h_val >= tp1:
-                                    reached_tp1 = True
-                                    breakeven_activated = True
-                                    sl_current = entry_price
-                                # 3. Потім TP2
-                                if h_val >= tp2:
-                                    reached_tp2 = True
-                                    break
-                            else: # SHORT
-                                # 1. Спочатку Stop Loss
-                                if h_val >= sl_current:
-                                    reached_sl = True
-                                    break
-                                # 2. Потім TP1 (безубиток)
-                                if not breakeven_activated and not reached_tp1 and l_val <= tp1:
-                                    reached_tp1 = True
-                                    breakeven_activated = True
-                                    sl_current = entry_price
-                                # 3. Потім TP2
-                                if l_val <= tp2:
-                                    reached_tp2 = True
-                                    break
-                                    
-                        # Оновлюємо безубиток у БД та надсилаємо повідомлення
-                        if reached_tp1 and t.get("breakeven_activated", 0) == 0:
-                            print(f"[{datetime.now()}] 🧠 Віртуальна угода {symbol}: досягнуто TP1 ({tp1}). Переводимо в безубиток.")
-                            update_breakeven_status(symbol=symbol, order_id=order_id, status=1)
-                        
-                        # V12.1 CRITICAL FIX: Об'єм ЗАВЖДИ рахуємо від початкового стопу (sl_initial), а не від безубитку!
-                        risk_pct = float(config.get("risk_pct", 0.5))
-                        risk_pct = min(max(risk_pct, 0.1), 1.0)
-                        risk_amount = min(free_usdt * (risk_pct / 100.0), float(config.get("max_trade_risk_usd", 250.0)))
                         initial_diff = abs(entry_price - sl_initial)
                         if initial_diff <= 1e-8:
                             initial_diff = max(entry_price * 0.015, 1e-8)
+
+                        be_trig_lvl = (entry_price + initial_diff * 1.30) if direction == "LONG" else (entry_price - initial_diff * 1.30)
+                        be_sl_lvl = (entry_price + initial_diff * 0.25) if direction == "LONG" else (entry_price - initial_diff * 0.25)
+                        mid_trig_lvl = (entry_price + initial_diff * 2.15) if direction == "LONG" else (entry_price - initial_diff * 2.15)
+                        mid_sl_lvl = (entry_price + initial_diff * 1.15) if direction == "LONG" else (entry_price - initial_diff * 1.15)
+                        tp1_lock_lvl = (entry_price + initial_diff * 2.10) if direction == "LONG" else (entry_price - initial_diff * 2.10)
+
+                        sim_stage = db_be_stage
+                        if sim_stage == 2:
+                            sl_current = tp1_lock_lvl
+                        elif sim_stage == 15:
+                            sl_current = mid_sl_lvl
+                        elif sim_stage == 1:
+                            sl_current = be_sl_lvl
+                        else:
+                            sl_current = sl_initial
+
+                        reached_tp1 = bool(sim_stage == 2)
+                        reached_tp2 = False
+                        reached_sl = False
+
+                        for _, row in ohlcv.iterrows():
+                            h_val = float(row["high"])
+                            l_val = float(row["low"])
+                            if direction == "LONG":
+                                if l_val <= sl_current:
+                                    reached_sl = True
+                                    break
+                                if sim_stage == 0 and h_val >= be_trig_lvl:
+                                    sim_stage = 1
+                                    sl_current = be_sl_lvl
+                                if sim_stage in (0, 1) and h_val >= mid_trig_lvl:
+                                    sim_stage = 15
+                                    sl_current = mid_sl_lvl
+                                if sim_stage in (0, 1, 15) and not reached_tp1 and h_val >= tp1:
+                                    sim_stage = 2
+                                    reached_tp1 = True
+                                    sl_current = tp1_lock_lvl
+                                if h_val >= tp2:
+                                    reached_tp2 = True
+                                    break
+                            else:
+                                if h_val >= sl_current:
+                                    reached_sl = True
+                                    break
+                                if sim_stage == 0 and l_val <= be_trig_lvl:
+                                    sim_stage = 1
+                                    sl_current = be_sl_lvl
+                                if sim_stage in (0, 1) and l_val <= mid_trig_lvl:
+                                    sim_stage = 15
+                                    sl_current = mid_sl_lvl
+                                if sim_stage in (0, 1, 15) and not reached_tp1 and l_val <= tp1:
+                                    sim_stage = 2
+                                    reached_tp1 = True
+                                    sl_current = tp1_lock_lvl
+                                if l_val <= tp2:
+                                    reached_tp2 = True
+                                    break
+
+                        if sim_stage != db_be_stage and is_virtual:
+                            update_breakeven_status(symbol=symbol, order_id=order_id, status=sim_stage)
+
+                        risk_pct = float(config.get("risk_pct", 0.35))
+                        risk_pct = min(max(risk_pct, 0.1), 1.0)
+                        risk_amount = min(free_usdt * (risk_pct / 100.0), float(config.get("max_trade_risk_usd", 96.0)))
                         virtual_qty = risk_amount / initial_diff
 
                         if reached_tp2 and not reached_sl:
-                            # 50% закрито на TP1 + 50% закрито на TP2
                             status_outcome = "VIRTUAL_WIN" if is_virtual else "WIN"
                             exit_price = tp2
-                            actual_pnl = 0.5 * virtual_qty * abs(tp1 - entry_price) + 0.5 * virtual_qty * abs(tp2 - entry_price)
-                        elif reached_sl and breakeven_activated:
-                            # Ціна взяла TP1 (50% у плюс), а решта 50% закрилась у безубиток (entry_price) -> це WIN!
+                            actual_pnl = 0.60 * virtual_qty * abs(tp1 - entry_price) + 0.40 * virtual_qty * abs(tp2 - entry_price)
+                        elif reached_sl and sim_stage == 2:
                             status_outcome = "VIRTUAL_WIN" if is_virtual else "WIN"
-                            exit_price = entry_price
-                            actual_pnl = 0.5 * virtual_qty * abs(tp1 - entry_price)
+                            exit_price = sl_current
+                            actual_pnl = 0.60 * virtual_qty * abs(tp1 - entry_price) + 0.40 * virtual_qty * abs(tp1_lock_lvl - entry_price)
+                        elif reached_sl and sim_stage == 15:
+                            status_outcome = "VIRTUAL_WIN" if is_virtual else "WIN"
+                            exit_price = sl_current
+                            actual_pnl = virtual_qty * abs(mid_sl_lvl - entry_price)
+                        elif reached_sl and sim_stage == 1:
+                            status_outcome = "VIRTUAL_WIN" if is_virtual else "WIN"
+                            exit_price = sl_current
+                            actual_pnl = virtual_qty * abs(be_sl_lvl - entry_price)
                         elif reached_sl:
-                            # Чистий стоп до TP1
                             status_outcome = "VIRTUAL_LOSS" if is_virtual else "LOSS"
                             exit_price = sl_initial
                             actual_pnl = -risk_amount
@@ -1701,8 +1772,9 @@ def sync_open_trades(exchange, config: dict):
                         if actual_pnl < 0 and not is_virtual:
                             _daily_loss_counter["count"] += 1
                             _loss_count = get_symbol_loss_count(symbol, hours=24)
-                            if _loss_count >= 3:
-                                ban_info = blacklist_symbol(symbol, f"{_loss_count} збитків за 24г")
+                            if _loss_count >= 2:
+                                ban_hrs = 12 if _loss_count == 2 else None
+                                ban_info = blacklist_symbol(symbol, f"{_loss_count} збитків за 24г", hours=ban_hrs)
                                 send_telegram_message(
                                     f"🚫 <b>{symbol}</b> заблоковано на {ban_info['hours']}г "
                                     f"(рівень {ban_info['level']}): {_loss_count} збитків"
@@ -2366,9 +2438,14 @@ def run_bot():
                                 last_setup_bars[symbol] = birth_bar.timestamp
                                 continue
 
-                        # 4. V16.1 Anti-Chop, Night Dead-Zone (18:00-07:00 UTC) & Short-Squeeze Sniper Gates:
+                        # 4. V16.2 Institutional Session Schedule (Option A):
+                        # 18:00 - 02:59 UTC (0 WIN / 12 LOSS у живих тестах!) -> ТІЛЬКИ VIRTUAL_OPEN (навчання AI без ризику на Bybit!)
+                        # 03:00 - 06:59 UTC (Рання Азія) -> A+ Снайпер (ADX>=18, VOL>=0.85, MTF>=4/5, Score>=0.78)
+                        # 07:00 - 17:59 UTC (Лондон + Нью-Йорк) -> Основна інституційна сесія
                         utc_hr = datetime.now(timezone.utc).hour
-                        is_dead_hours = (utc_hr >= 18 or utc_hr < 7)
+                        is_virtual_only_session = (utc_hr >= 18 or utc_hr < 3)
+                        is_early_asia_hours = (3 <= utc_hr < 7)
+                        is_dead_hours = is_early_asia_hours
                         aligned_mtf_now = mtf_bull if direction == "LONG" else mtf_bear
 
                         if regime_name == "CHOP" and (adx_v < 20.0 or vol_v < 0.90 or aligned_mtf_now < 4):
@@ -2376,8 +2453,8 @@ def run_bot():
                             last_setup_bars[symbol] = birth_bar.timestamp
                             continue
 
-                        if is_dead_hours and (adx_v < 18.0 or vol_v < 0.85 or aligned_mtf_now < 4):
-                            print(f"[{datetime.now()}] 🌙 Night Liquidity Shield ({utc_hr:02d}:00 UTC): Пропускаємо низьколіквідний нічний шум {symbol} {direction} (ADX={adx_v:.1f}, VOL={vol_v:.2f}, MTF={aligned_mtf_now}/5)")
+                        if is_early_asia_hours and (adx_v < 18.0 or vol_v < 0.85 or aligned_mtf_now < 4):
+                            print(f"[{datetime.now()}] 🌙 Early Asia Shield ({utc_hr:02d}:00 UTC): Пропускаємо слабкий азійський шум {symbol} {direction} (ADX={adx_v:.1f}, VOL={vol_v:.2f}, MTF={aligned_mtf_now}/5)")
                             last_setup_bars[symbol] = birth_bar.timestamp
                             continue
 
@@ -2520,6 +2597,34 @@ def run_bot():
                         except Exception:
                             pass
                         
+                        # V16.2 Інституційний Розклад (Варіант А): у мертвій вечірній/нічній зоні 18:00 - 02:59 UTC (20:00 - 05:00 Київ)
+                        # не ризикуємо грошима на Bybit і не витрачаємо Vision AI квоту — відправляємо сигнал тихо у VIRTUAL_OPEN для самонавчання!
+                        if is_virtual_only_session:
+                            if conf >= 0.58:
+                                print(f"[{datetime.now()}] 🌙 Інституційна нічна пауза ({utc_hr:02d}:00 UTC, Варіант А): {symbol} {direction} (Score={conf:.2f}) -> VIRTUAL_OPEN для навчання AI")
+                                try:
+                                    already_virtual = any(
+                                        t.get("symbol") == symbol and t.get("status") == "VIRTUAL_OPEN"
+                                        for t in (get_open_trades() or [])
+                                    )
+                                    if not already_virtual:
+                                        log_trade(
+                                            symbol=symbol,
+                                            direction=direction,
+                                            entry=setup.entry,
+                                            sl=setup.sl,
+                                            tp1=setup.tp1,
+                                            tp2=setup.tp2,
+                                            fib=CONFIG.get("fib_level", 0.5),
+                                            sl_mult=CONFIG.get("sl_atr_mult", 1.05),
+                                            order_id=f"VIRTUAL_{symbol}_{int(time.time())}",
+                                            quant_score=conf,
+                                            factors_snapshot=factors_snapshot,
+                                        )
+                                except Exception as e_vn:
+                                    print(f"[{datetime.now()}] ⚠️ Помилка відкриття нічної VIRTUAL позиції: {e_vn}")
+                            continue
+
                         # Нижчі бали (conf < auto_thresh) йдуть тихо у VIRTUAL для навчання БД
                         if conf < auto_thresh:
                             if conf >= 0.55:
@@ -2812,6 +2917,18 @@ def run_bot():
             GLOBAL_LIVE_STATE["bias"] = _direction_bias if '_direction_bias' in locals() else "NEUTRAL"
             GLOBAL_LIVE_STATE["filter_status"] = filter_manager.get_status()
             GLOBAL_LIVE_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            live_pos_raw = get_open_positions(exchange) or []
+            GLOBAL_LIVE_STATE["open_positions"] = [
+                {
+                    "symbol": p.get("symbol"),
+                    "side": str(p.get("side") or p.get("info", {}).get("side", "")).upper(),
+                    "contracts": float(p.get("contracts") or p.get("info", {}).get("size") or 0.0),
+                    "entryPrice": float(p.get("entryPrice") or p.get("info", {}).get("entryPrice") or 0.0),
+                    "markPrice": float(p.get("markPrice") or p.get("info", {}).get("markPrice") or 0.0),
+                    "unrealizedPnl": round(float(p.get("unrealizedPnl") or p.get("info", {}).get("unrealisedPnl") or 0.0), 2),
+                }
+                for p in live_pos_raw
+            ]
         except Exception:
             pass
 
