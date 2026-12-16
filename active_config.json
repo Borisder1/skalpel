@@ -4,6 +4,7 @@
   "api_key": "",
   "api_secret": "",
   "dry_run": false,
+  "learning_enabled": false,
   "allocated_capital_usd": 30000.0,
   "pool_reset_id": "V17_0_30K_POOL",
   "max_session_drawdown_pct": 12.0,

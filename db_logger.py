@@ -28,10 +28,14 @@ def _sanitize_for_json(obj):
         return obj.tolist()
     return obj
 
+from contextlib import contextmanager, closing
+
+
+@contextmanager
 def get_db_conn():
-    conn = sqlite3.connect(DB_PATH, timeout=15.0)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    return conn
+    with closing(sqlite3.connect(DB_PATH, timeout=15.0)) as conn, conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        yield conn
 
 def init_db():
     """Створює таблицю, якщо її не існує."""
@@ -103,17 +107,13 @@ def init_db():
             )
             """
         )
-        # V16.2 Self-Heal: вирівнюємо запис WOO/USDT:USDT (2026-12-10 07:15:19) з реальним закриттям Bybit (+12.50$)
-        try:
-            conn.execute(
-                "UPDATE trades SET pnl = 12.50 WHERE symbol = 'WOO/USDT:USDT' AND timestamp = '2026-12-10 07:15:19' AND ABS(pnl - 153.6) < 0.1"
-            )
-        except Exception:
-            pass
+        from execution import migrate
+        migrate(conn)
     logger.info("База даних ініціалізована: %s", DB_PATH)
 
 
-def log_trade(symbol: str, direction: str, entry: float, sl: float, tp1: float, tp2: float, fib: float, sl_mult: float, order_id: str = None, quant_score: float = None, factors_snapshot: dict = None):
+def log_trade(symbol: str, direction: str, entry: float, sl: float, tp1: float, tp2: float, fib: float, sl_mult: float, order_id: str = None, quant_score: float = None, factors_snapshot: dict = None,
+              initial_qty=None, initial_risk=None, opened_ms=None, conn=None):
     """Записує нову угоду в БД."""
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     factors_json = json.dumps(_sanitize_for_json(factors_snapshot)) if factors_snapshot else None
@@ -126,16 +126,22 @@ def log_trade(symbol: str, direction: str, entry: float, sl: float, tp1: float, 
     fib = float(fib) if fib is not None else 0.0
     sl_mult = float(sl_mult) if sl_mult is not None else 0.0
     quant_score = float(quant_score) if quant_score is not None else None
-    with get_db_conn() as conn:
+    from contextlib import nullcontext
+    if initial_status == "VIRTUAL_OPEN":
+        opened_ms = int(datetime.now().timestamp() * 1000)
+        if not initial_risk or not entry or not sl or entry == sl:
+            raise ValueError("Missing virtual risk or levels")
+        initial_qty = initial_risk / (abs(entry - sl) + entry * .0011)
+    with (nullcontext(conn) if conn is not None else get_db_conn()) as conn:
         conn.execute(
             """
             INSERT INTO trades (
                 timestamp, symbol, direction, entry_price, stop_loss,
-                take_profit_1, take_profit_2, fib_level, sl_atr_mult, status, pnl, order_id, quant_score, factors_snapshot
+                take_profit_1, take_profit_2, fib_level, sl_atr_mult, status, pnl, order_id, quant_score, factors_snapshot, initial_qty, initial_risk, opened_ms
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?, ?, ?)
             """,
-            (timestamp, symbol, direction, entry, sl, tp1, tp2, fib, sl_mult, initial_status, order_id, quant_score, factors_json),
+            (timestamp, symbol, direction, entry, sl, tp1, tp2, fib, sl_mult, initial_status, order_id, quant_score, factors_json, initial_qty, initial_risk, opened_ms),
         )
 
 
@@ -144,7 +150,7 @@ def get_open_trades():
     with get_db_conn() as conn:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM trades WHERE status IN ('OPEN', 'VIRTUAL_OPEN')")
+        cursor.execute("SELECT * FROM trades WHERE status IN ('OPEN', 'VIRTUAL_OPEN','PENDING_RECONCILIATION')")
         return [dict(row) for row in cursor.fetchall()]
 
 

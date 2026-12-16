@@ -138,7 +138,7 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None):
     tasks = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         for tf, limit in timeframes_and_limits:
-            capped_limit = min(int(limit), 85)
+            capped_limit = min(int(limit), 500)
             for sym in symbols:
                 tasks.append(pool.submit(_fetch_kline_direct, sym, tf, capped_limit))
         for fut in concurrent.futures.as_completed(tasks):

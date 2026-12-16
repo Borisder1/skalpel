@@ -271,6 +271,7 @@ class RacerBar:
     is_htf_bullish: bool
     is_htf_bearish: bool
     setup: Setup
+    raw_fvg_size_atr: float = 0.0
     bull_fvg: bool = False
     bear_fvg: bool = False
     is_impulse_bull: bool = False
@@ -285,6 +286,19 @@ class RacerBar:
     sweep_bull: bool = False
     sweep_bear: bool = False
     session: str = "Off"
+
+
+def gap_retest(high, low, close, i, direction):
+    for k in range(max(2, i - 8), i):
+        if direction == 1 and low[k] > high[k - 2]:
+            if (low[i] <= low[k] and close[i] > high[k - 2]
+                    and all(v > low[k] for v in low[k + 1:i])):
+                return True
+        if direction == -1 and high[k] < low[k - 2]:
+            if (high[i] >= high[k] and close[i] < low[k - 2]
+                    and all(v < high[k] for v in high[k + 1:i])):
+                return True
+    return False
 
 
 def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
@@ -433,7 +447,8 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
 
         recent_bull_fvg = bull_fvg or any(bars[k].bull_fvg for k in range(max(0, i - 8), i))
         recent_bear_fvg = bear_fvg or any(bars[k].bear_fvg for k in range(max(0, i - 8), i))
-        window_fvg = max([bar.fvg_size_atr] + [bars[k].fvg_size_atr for k in range(max(0, i - 8), i)])
+        bar.raw_fvg_size_atr = bar.fvg_size_atr
+        window_fvg = max([bar.raw_fvg_size_atr] + [bars[k].raw_fvg_size_atr for k in range(max(0, i - 8), i)])
         bar.fvg_size_atr = window_fvg
 
         # Справжня перевірка ДОТИКУ ціни до зони Order Block / FVG (усуває баг "Fake Retest", коли свічка висіла в повітрі!)
@@ -443,8 +458,11 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
         bear_zone_low = float(smc.ob.low) if (ob_bear and ob_untraded and not np.isnan(smc.ob.low)) else np.nan
         bear_zone_high = float(smc.ob.high) if (ob_bear and ob_untraded and not np.isnan(smc.ob.high)) else np.nan
 
-        touched_bull_zone = (not np.isnan(bull_zone_high)) and (l[i] <= bull_zone_high + atr[i] * 0.12) and (c[i] > bull_zone_low)
-        touched_bear_zone = (not np.isnan(bear_zone_low)) and (h[i] >= bear_zone_low - atr[i] * 0.12) and (c[i] < bear_zone_high)
+        # Exact overlap with an older OB, or first revisit of an unfilled gap.
+        bull_ob_hit = bool(l[i] <= bull_zone_high and c[i] > bull_zone_low)
+        bear_ob_hit = bool(h[i] >= bear_zone_low and c[i] < bear_zone_high)
+        touched_bull_zone = bull_ob_hit or gap_retest(h, l, c, i, 1)
+        touched_bear_zone = bear_ob_hit or gap_retest(h, l, c, i, -1)
 
         is_bull_retest = bool(
             touched_bull_zone
@@ -467,9 +485,8 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
         dr_high = float(np.max(dr_slice_h))
         dr_low = float(np.min(dr_slice_l))
         dr_pct = ((c[i] - dr_low) / max(dr_high - dr_low, atr[i])) * 100.0
-        strong_trend_break = (adx[i] >= 25.0 and rel_vol >= max(1.25, vol_min * 1.35))
-        long_dr_ok = dr_pct <= (72.0 if strong_trend_break else 64.0)
-        short_dr_ok = dr_pct >= (28.0 if strong_trend_break else 36.0)
+        long_dr_ok = dr_pct <= 64.0
+        short_dr_ok = dr_pct >= 36.0
 
         # Для миттєвого входу по імпульсу вимагаємо свіже зняття ліквідності (Sweep) або свіжий CHoCH/BOS з PinBar/Engulf,
         # а для ретесту достатньо підтвердженого відскоку від зони OB/FVG (навіть на спокійнішому об'ємі 0.75 * vol_min)
@@ -495,7 +512,7 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
                 # - На IMPULSE: за нижнім краєм FVG (h[i-2]) або свічею імпульсу l[i] — і якщо свічка розтягнулась >1.58 ATR від FVG, пропускаємо спайк і чекаємо RETEST!
                 if is_bull_retest:
                     retest_wick_low = float(min(l[i], l[max(0, i - 1)]))
-                    ob_eq = float(0.5 * (smc.ob.low + smc.ob.high)) if (smc and smc.ob.valid and not np.isnan(smc.ob.low)) else retest_wick_low
+                    ob_eq = float(0.5 * (smc.ob.low + smc.ob.high)) if bull_ob_hit else retest_wick_low
                     anchor_low = min(retest_wick_low, max(ob_eq, float(c[i]) - atr[i] * 1.35))
                     max_allowed_atr = 1.65
                 else:
@@ -524,7 +541,7 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
                         s_type = "SWEEP_REVERSAL"
                     else:
                         s_type = "BUY IMPULSE"
-                    if is_bull_retest and smc and smc.ob.valid:
+                    if is_bull_retest and bull_ob_hit:
                         traded_ob_born_indices.add(smc.ob.born_index)
                     current_setup = Setup(True, 1, entry_price, sl_price, tp1_price, tp2_price, i, s_type, float(anchor_low))
 
@@ -542,7 +559,7 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
                     swing_high = max(swing_high, float(last_sweep_high))
                 if is_bear_retest:
                     retest_wick_high = float(max(h[i], h[max(0, i - 1)]))
-                    ob_eq = float(0.5 * (smc.ob.low + smc.ob.high)) if (smc and smc.ob.valid and not np.isnan(smc.ob.high)) else retest_wick_high
+                    ob_eq = float(0.5 * (smc.ob.low + smc.ob.high)) if bear_ob_hit else retest_wick_high
                     anchor_high = max(retest_wick_high, min(ob_eq, float(c[i]) + atr[i] * 1.35))
                     max_allowed_atr = 1.65
                 else:
@@ -571,7 +588,7 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
                         s_type = "SWEEP_REVERSAL"
                     else:
                         s_type = "SELL IMPULSE"
-                    if is_bear_retest and smc and smc.ob.valid:
+                    if is_bear_retest and bear_ob_hit:
                         traded_ob_born_indices.add(smc.ob.born_index)
                     current_setup = Setup(True, -1, entry_price, sl_price, tp1_price, tp2_price, i, s_type, float(anchor_high))
 
