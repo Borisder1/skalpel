@@ -368,16 +368,16 @@ def _refresh_empirical_cache():
         with db_logger.get_db_conn() as conn:
             rows = conn.execute(
                 """
-                SELECT symbol, direction, status, pnl, factors_snapshot
+                SELECT symbol, direction, status, pnl, factors_snapshot, initial_risk
                 FROM trades
                 WHERE status IN ('WIN', 'LOSS', 'VIRTUAL_WIN', 'VIRTUAL_LOSS')
-                  AND pnl IS NOT NULL AND ABS(pnl) <= 650
+                  AND pnl IS NOT NULL AND initial_risk > 0 AND confirmed=1
                 ORDER BY id DESC LIMIT 180
                 """
             ).fetchall()
-        for sym, direc, st, pnl, f_str in rows:
+        for sym, direc, st, pnl, f_str, initial_risk in rows:
             w = 1.0 if st in ("WIN", "LOSS") else 0.40
-            r_val = max(-1.5, min(5.0, float(pnl or 0.0) / 90.0))
+            r_val = max(-1.5, min(5.0, float(pnl or 0.0) / initial_risk))
             tot_w += w
             tot_wr += w * r_val
 
@@ -415,7 +415,7 @@ def _refresh_empirical_cache():
 def _get_empirical_memory_adjustment(symbol: str, direction: str, setup_type: str = "", btc_regime: str = "") -> tuple[float, str]:
     """
     V17.0 Справжня Емпірична Пам'ять (Real + Night Virtual Expectancy):
-    - Враховує не голий % дрібних плюсів (+$5), а реальне математичне очікування в R (pnl / $90)!
+    - Враховує не голий % дрібних плюсів (+$5), а реальне математичне очікування в R (pnl / initial_risk)!
     - Штрафує збиткові монети вже після 2 стопів (або серії нічних VIRTUAL_LOSS) на -0.10..-0.18!
     - Підсилює патерни та монети з позитивним R-очікуванням (+0.04..+0.06).
     """
@@ -599,16 +599,18 @@ def score_setup(
 
 # ─── САМОНАВЧАННЯ (V17.0 R-MULTIPLE ONLINE CALIBRATION) ────────
 
-def learn_from_trade(factors_snapshot: dict, outcome: str, pnl: float, is_virtual: bool = False):
+def learn_from_trade(factors_snapshot: dict, outcome: str, pnl: float, is_virtual: bool = False, *, initial_risk: float):
     """
-    V17.0 Чесне самонавчання за R-мультиплікатором (pnl / $90), а не фейковим ярликом WIN на +$3:
+    V17.0 Чесне самонавчання за R-мультиплікатором (pnl / initial_risk), а не фейковим ярликом WIN на +$3:
     - Коригує як ваги факторів, так і адаптивний зсув score_bias [-0.16, +0.05].
     - Враховує нічні віртуальні угоди з вагою 0.40x, а реальні Bybit угоди з вагою 1.0x.
     """
+    if not math.isfinite(initial_risk) or initial_risk <= 0 or not math.isfinite(pnl):
+        raise ValueError("Invalid training sample")
     weights, score_bias, stats = _load_model_state()
     snap = factors_snapshot or {}
 
-    r_mult = max(-1.5, min(5.0, float(pnl or 0.0) / 90.0))
+    r_mult = max(-1.5, min(5.0, float(pnl or 0.0) / initial_risk))
     # Цільова корисність: -1.0R -> 0.18 | +0.05R (мікро-Б/У +$4) -> 0.47 (НЕ перемога!) | +2.5R -> 0.96
     target_utility = _sigmoid(r_mult, center=0.15, steepness=1.35)
     pred_score = float(snap.get("_predicted_score", 0.76))
@@ -631,7 +633,7 @@ def learn_from_trade(factors_snapshot: dict, outcome: str, pnl: float, is_virtua
     _EMPIRICAL_CACHE["ts"] = 0.0
 
     prev_ema = float(stats.get("avg_r_ema", 0.0))
-    stats["avg_r_ema"] = round(prev_ema * 0.92 + r_mult * 0.08, 4)
+    stats["avg_r_ema"] = round(prev_ema + (r_mult - prev_ema) * .08 * sample_w, 4)
     stats["total_learned"] = int(stats.get("total_learned", 0)) + 1
     if is_virtual:
         stats["virtual_trades_learned"] = int(stats.get("virtual_trades_learned", 0)) + 1
