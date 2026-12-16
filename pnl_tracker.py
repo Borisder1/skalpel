@@ -2,7 +2,8 @@ import json
 import os
 from datetime import datetime
 
-STATS_FILE = "trading_stats.json"
+_data_dir = "/data" if os.path.isdir("/data") else os.path.dirname(os.path.abspath(__file__))
+STATS_FILE = os.path.join(_data_dir, "trading_stats.json")
 
 
 def load_stats():
@@ -41,6 +42,8 @@ def record_trade(symbol, direction, entry, exit_price, pnl):
             "pnl": pnl,
         }
     )
+    if len(stats["trades"]) > 300:
+        stats["trades"] = stats["trades"][-300:]
 
     with open(STATS_FILE, "w", encoding="utf-8") as f:
         json.dump(stats, f, indent=2, ensure_ascii=False)

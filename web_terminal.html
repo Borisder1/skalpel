@@ -286,7 +286,7 @@
       <div class="col-header">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <span style="font-size:11px;font-weight:900;letter-spacing:0.08em;color:var(--muted)">РИНКИ BYBIT V5</span>
-          <span class="pill pill-bull" id="left-balance-pill">Demo: $309,560</span>
+          <span class="pill pill-bull" id="left-balance-pill">Пул: $30,000</span>
         </div>
         <div class="cat-pills">
           <div class="cat-pill active" id="cat-all" onclick="setMarketFilter('ALL')">Всі Топ</div>
@@ -469,8 +469,8 @@
       <div class="drawer-body">
         <div class="kpi-grid">
           <div class="kpi-box">
-            <div class="kpi-lbl">🏦 Баланс Bybit Demo</div>
-            <div class="kpi-val" id="kpi-balance" style="color:var(--cyan)">$309,560.69</div>
+            <div class="kpi-lbl">🏦 Виділений Пул Бота ($30,000)</div>
+            <div class="kpi-val" id="kpi-balance" style="color:var(--cyan)">$30,000.00</div>
             <div style="font-size:11px;color:var(--muted);margin-top:3px" id="kpi-regime">Режим BTC: TREND</div>
           </div>
           <div class="kpi-box">
@@ -1253,8 +1253,10 @@
 
         if (live.balance && live.balance > 0) {
           const bStr = "$" + Number(live.balance).toLocaleString("en-US", { minimumFractionDigits: 2 });
-          document.getElementById("kpi-balance").textContent = bStr;
-          document.getElementById("left-balance-pill").textContent = "Demo: $" + Math.round(Number(live.balance)).toLocaleString("en-US");
+          const roi = Number(live.pool_roi_pct || 0);
+          const roiStr = ` (${roi >= 0 ? '+' : ''}${roi.toFixed(2)}%)`;
+          document.getElementById("kpi-balance").textContent = bStr + roiStr;
+          document.getElementById("left-balance-pill").textContent = "Пул: $" + Math.round(Number(live.balance)).toLocaleString("en-US") + roiStr;
         }
         document.getElementById("kpi-regime").textContent = `BTC Режим: ${live.regime || 'TREND'} · Bias: ${live.bias || 'BULLISH'}`;
         document.getElementById("kpi-wr").textContent = `${sum.win_rate || 56.1}%`;

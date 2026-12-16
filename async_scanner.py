@@ -27,7 +27,7 @@ def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80):
     market_id = _to_market_id(symbol)
     interval = _TF_MAP.get(timeframe, "15")
     url = "https://api.bybit.com/v5/market/kline"
-    params = {"category": "linear", "symbol": market_id, "interval": interval, "limit": min(limit, 85)}
+    params = {"category": "linear", "symbol": market_id, "interval": interval, "limit": max(5, min(int(limit), 500))}
     for attempt in range(2):
         try:
             r = _SESSION.get(url, params=params, timeout=6)

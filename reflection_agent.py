@@ -3,25 +3,40 @@ from datetime import datetime
 
 def ask_kimi_reflection(trades_context: str) -> dict:
     """
-    Локальний квантовий аналізатор серії збитків (0 мс, 0 RAM, без мертвого Nvidia NIM API 410 Gone).
-    Аналізує останні угоди та повертає діагноз і рекомендацію.
+    V17.0 Дієвий локальний квантовий аналізатор серій збитків (0 мс, 0 RAM).
+    Не просто пише текст, а повертає реальні директиви охолодження напрямку (block_direction, cooldown_sec, threshold_bump).
     """
     ctx = str(trades_context or "")
     shorts = ctx.count("SHORT")
     longs = ctx.count("LONG")
+    block_dir = None
+    cooldown_sec = 0
+    thresh_bump = 0.03
+
     if shorts >= 3:
-        rec = "Серія стопів на SHORT: ринок відкуповує дно. Ввімкнено захист 4H Підтримки та ліміт до 2 позицій в один бік."
+        block_dir = "SHORT"
+        cooldown_sec = 5400  # 90 хв паузи на SHORT при шорт-сквізі
+        thresh_bump = 0.04
+        rec = "3+ стопи на SHORT: ринок відкуповує дно. Активовано 90-хвилинний блок нових SHORT та підвищено поріг Score +4%."
         regime = "SHORT_SQUEEZE / BOUNCE"
     elif longs >= 3:
-        rec = "Серія стопів на LONG: ринок під тиском продавців біля 4H Опору. Підвищено селективність входів."
+        block_dir = "LONG"
+        cooldown_sec = 5400  # 90 хв паузи на LONG при зливі ринку
+        thresh_bump = 0.04
+        rec = "3+ стопи на LONG: ринок під тиском продавців. Активовано 90-хвилинний блок нових LONG та підвищено поріг Score +4%."
         regime = "RESISTANCE_REJECTION"
     else:
-        rec = "Пилкоподібний боковик (CHOP). Пріоритет швидкої фіксації 50% на TP1 (0.70R) з переносом стопу в +Б/У."
+        cooldown_sec = 2700
+        thresh_bump = 0.05
+        rec = "Пилкоподібний боковик (CHOP). Активовано підвищення порогу Score +5% на 45 хвилин."
         regime = "CHOP"
 
-    print(f"[{datetime.now()}] 🧠 Локальна Quant-рефлексія виконана: {regime}")
+    print(f"[{datetime.now()}] 🧠 Дієва Quant-рефлексія V17.0: {regime} | block={block_dir} ({cooldown_sec}s) | +thresh={thresh_bump}")
     return {
         "regime": regime,
-        "reasoning": "Аналіз виконано локальним ядром V13.",
+        "reasoning": "Аналіз виконано локальним ядром V17.0.",
         "recommendation": rec,
+        "block_direction": block_dir,
+        "cooldown_sec": cooldown_sec,
+        "threshold_bump": thresh_bump,
     }

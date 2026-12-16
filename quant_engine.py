@@ -41,7 +41,16 @@ DEFAULT_WEIGHTS = {
     "news_sentiment":   0.03,   # Новинний / USD макро-фон
 }
 
-CALIBRATION_VERSION = "V14_3_INSTITUTIONAL"
+CALIBRATION_VERSION = "V17_0_R_EMPIRICAL"
+
+# Кеш емпіричної пам'яті з SQLite (оновлюється раз на 60 сек, <40 KB RAM)
+_EMPIRICAL_CACHE = {
+    "ts": 0.0,
+    "by_coin": {},
+    "by_pattern": {},
+    "by_regime_dir": {},
+    "global_avg_r": 0.0,
+}
 
 # V14.3: Індивідуальні нижні межі для ключових структурних факторів, щоб самонавчання ніколи не обнулило базу SMC
 CORE_WEIGHT_FLOORS = {
@@ -72,32 +81,41 @@ def _enforce_weight_bounds(weights: dict) -> dict:
 
 import db_logger
 
-def _load_weights() -> dict:
-    """Завантажує оптимізовані ваги з перевіркою версії калібрування V14.3."""
+def _load_model_state() -> tuple[dict, float, dict]:
+    """Завантажує ваги, адаптивний score_bias та статистику навчання V17.0."""
     if os.path.exists(WEIGHTS_FILE):
         try:
             with open(WEIGHTS_FILE, "r") as f:
                 data = json.load(f)
             if data.get("calibration_version") == CALIBRATION_VERSION:
-                return _enforce_weight_bounds(data.get("weights", DEFAULT_WEIGHTS))
+                w = _enforce_weight_bounds(data.get("weights", DEFAULT_WEIGHTS))
+                bias = float(max(-0.16, min(0.05, float(data.get("score_bias", 0.0)))))
+                return w, bias, (data.get("stats") or {})
         except Exception:
             pass
 
-    # Одноразова авто-рекалібровка при переході на V14.3 (очищує старий перекіс ваг з V11/V12)
     clean_w = _enforce_weight_bounds(DEFAULT_WEIGHTS.copy())
+    init_stats = {"total_learned": 0, "wins_learned": 0, "losses_learned": 0, "avg_r_ema": 0.0, "type": CALIBRATION_VERSION}
     try:
-        _save_weights(clean_w, {"total_learned": 0, "wins_learned": 0, "losses_learned": 0, "type": CALIBRATION_VERSION})
+        _save_weights(clean_w, init_stats, score_bias=0.0)
         print(f"[QuantEngine] ✅ Виконано чисту інституційну калібровку ваг {CALIBRATION_VERSION}")
     except Exception:
         pass
-    return clean_w
+    return clean_w, 0.0, init_stats
 
 
-def _save_weights(weights: dict, stats: dict = None):
-    """Зберігає оптимізовані ваги в БД і файл із тегом версії калібрування."""
+def _load_weights() -> dict:
+    """Сумісний гетер ваг для API Веб-Терміналу."""
+    w, _, _ = _load_model_state()
+    return w
+
+
+def _save_weights(weights: dict, stats: dict = None, score_bias: float = 0.0):
+    """Зберігає оптимізовані ваги та адаптивний score_bias у файл і AI Memory (DB)."""
     data = {
         "calibration_version": CALIBRATION_VERSION,
         "weights": weights,
+        "score_bias": round(float(score_bias), 5),
         "updated_at": datetime.now().isoformat(),
         "stats": stats or {},
     }
@@ -106,10 +124,9 @@ def _save_weights(weights: dict, stats: dict = None):
         json.dump(data, f, indent=2)
     os.replace(temp, WEIGHTS_FILE)
     
-    # Зберігаємо в AI Memory (DB)
     try:
-        report = f"Ваги оновлено після навчання. Всього навчено угод: {stats.get('total_learned', 0)}"
-        db_logger.save_ai_memory("LEARNING", weights, "UNKNOWN", 0.0, report)
+        report = f"V17 R-Learning: learned={stats.get('total_learned', 0)} | bias={score_bias:+.3f} | ema_R={stats.get('avg_r_ema', 0.0):+.2f}R"
+        db_logger.save_ai_memory("LEARNING", weights, "UNKNOWN", float(stats.get("avg_r_ema", 0.0)), report)
     except Exception as e:
         print(f"[QuantEngine] Помилка збереження в AI Memory: {e}")
 
@@ -233,11 +250,20 @@ def _score_smc_structure(bos_aligned: bool, choch_aligned: bool, ob_aligned: boo
     return _clamp(score)
 
 
-def _score_impulse(is_impulse: bool, body_to_atr_ratio: float) -> float:
-    """Оцінює якість імпульсної свічки."""
+def _score_impulse(is_impulse: bool, body_to_atr_ratio: float, setup_type: str = "", pinbar_aligned: bool = False, sweep_aligned: bool = False) -> float:
+    """V17.0: Високо оцінює підтверджені патерни (Pin-Bar Retest, Zone Retest, Sweep Reversal), не штрафуючи ретести!"""
+    st = str(setup_type or "").upper()
+    if "PINBAR" in st or (pinbar_aligned and "RETEST" in st):
+        return 0.94
+    if "SWEEP" in st or (sweep_aligned and is_impulse):
+        return 0.92
+    if "RETEST" in st:
+        return 0.86
+    if pinbar_aligned or sweep_aligned:
+        return 0.84
     if not is_impulse:
-        return 0.35  # V10.2: Піднято з 0.2 (сетап вже підтверджений racer_core)
-    return _clamp(0.6 + body_to_atr_ratio * 0.25)
+        return 0.55
+    return _clamp(0.62 + body_to_atr_ratio * 0.22)
 
 
 # ─── МАКРО-КОНФЛЮЕНЦІЯ (Correlation) ──────────────────────────
@@ -327,36 +353,106 @@ def _score_macro_confluence(direction: str) -> float:
 
 
 
-def _get_symbol_affinity_bonus(symbol: str) -> tuple[float, str]:
-    """
-    Скіл самонавчання по монетах (Per-Coin Win-Rate Memory):
-    Аналізує реальну історію монети в БД. Якщо монета стабільно дає прибуток (WR >= 65% за 3+ угод) —
-    дає бонус +0.04. Якщо монета хронічно збиткова (WR <= 35% за 4+ угод) — штраф -0.05.
-    """
-    if not symbol:
-        return 0.0, ""
+def _refresh_empirical_cache():
+    """Оновлює 60-секундний кеш R-очікування по монетах, патернах та режимах (Реальні 1.0x + Віртуальні 0.40x)."""
+    now = time.time()
+    if (now - _EMPIRICAL_CACHE["ts"]) < 60.0:
+        return
+    _EMPIRICAL_CACHE["ts"] = now
+    by_coin = {}
+    by_pat = {}
+    by_reg = {}
+    tot_w = 0.0
+    tot_wr = 0.0
     try:
         with db_logger.get_db_conn() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 """
-                SELECT COUNT(*) as total,
-                       SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) as wins
+                SELECT symbol, direction, status, pnl, factors_snapshot
                 FROM trades
-                WHERE symbol = ? AND status IN ('WIN', 'LOSS')
-                """,
-                (symbol,),
-            ).fetchone()
-            if row and row[0] and int(row[0]) >= 3:
-                total = int(row[0])
-                wins = int(row[1] or 0)
-                wr = wins / total
-                if wr >= 0.65:
-                    return 0.04, f" | 🏆 Топ-монета (WR {wr:.0%} за {total} угод)"
-                elif total >= 4 and wr <= 0.35:
-                    return -0.05, f" | ⚠️ Слабка історія монети (WR {wr:.0%})"
+                WHERE status IN ('WIN', 'LOSS', 'VIRTUAL_WIN', 'VIRTUAL_LOSS')
+                  AND pnl IS NOT NULL AND ABS(pnl) <= 650
+                ORDER BY id DESC LIMIT 180
+                """
+            ).fetchall()
+        for sym, direc, st, pnl, f_str in rows:
+            w = 1.0 if st in ("WIN", "LOSS") else 0.40
+            r_val = max(-1.5, min(5.0, float(pnl or 0.0) / 90.0))
+            tot_w += w
+            tot_wr += w * r_val
+
+            c_acc = by_coin.setdefault(sym, [0.0, 0.0])
+            c_acc[0] += w
+            c_acc[1] += w * r_val
+
+            s_type = ""
+            reg = ""
+            if f_str:
+                try:
+                    fd = json.loads(f_str)
+                    if isinstance(fd, dict):
+                        s_type = str(fd.get("_setup_type") or "")
+                        reg = str(fd.get("_btc_regime") or "")
+                except Exception:
+                    pass
+            if s_type:
+                p_acc = by_pat.setdefault((direc, s_type), [0.0, 0.0])
+                p_acc[0] += w
+                p_acc[1] += w * r_val
+            if reg:
+                r_acc = by_reg.setdefault((direc, reg), [0.0, 0.0])
+                r_acc[0] += w
+                r_acc[1] += w * r_val
     except Exception:
         pass
-    return 0.0, ""
+
+    _EMPIRICAL_CACHE["by_coin"] = by_coin
+    _EMPIRICAL_CACHE["by_pattern"] = by_pat
+    _EMPIRICAL_CACHE["by_regime_dir"] = by_reg
+    _EMPIRICAL_CACHE["global_avg_r"] = (tot_wr / tot_w) if tot_w > 0 else 0.0
+
+
+def _get_empirical_memory_adjustment(symbol: str, direction: str, setup_type: str = "", btc_regime: str = "") -> tuple[float, str]:
+    """
+    V17.0 Справжня Емпірична Пам'ять (Real + Night Virtual Expectancy):
+    - Враховує не голий % дрібних плюсів (+$5), а реальне математичне очікування в R (pnl / $90)!
+    - Штрафує збиткові монети вже після 2 стопів (або серії нічних VIRTUAL_LOSS) на -0.10..-0.18!
+    - Підсилює патерни та монети з позитивним R-очікуванням (+0.04..+0.06).
+    """
+    _refresh_empirical_cache()
+    adj = 0.0
+    notes = []
+
+    if symbol and symbol in _EMPIRICAL_CACHE["by_coin"]:
+        w_sum, r_sum = _EMPIRICAL_CACHE["by_coin"][symbol]
+        avg_r = r_sum / max(w_sum, 1e-6)
+        if w_sum >= 1.8 and avg_r <= -0.45:
+            pen = -0.16 if avg_r <= -0.75 else -0.11
+            adj += pen
+            notes.append(f"⚠️ Монета {avg_r:+.2f}R")
+        elif w_sum >= 2.4 and avg_r >= 0.45:
+            adj += 0.04
+            notes.append(f"🏆 Монета {avg_r:+.2f}R")
+
+    if setup_type and (direction, setup_type) in _EMPIRICAL_CACHE["by_pattern"]:
+        w_sum, r_sum = _EMPIRICAL_CACHE["by_pattern"][(direction, setup_type)]
+        avg_r = r_sum / max(w_sum, 1e-6)
+        if w_sum >= 4.0 and avg_r <= -0.35:
+            adj -= 0.08
+            notes.append(f"⚠️ Патерн {setup_type} {avg_r:+.2f}R")
+        elif w_sum >= 4.0 and avg_r >= 0.35:
+            adj += 0.04
+            notes.append(f"🎯 Патерн {setup_type} {avg_r:+.2f}R")
+
+    if btc_regime and (direction, btc_regime) in _EMPIRICAL_CACHE["by_regime_dir"]:
+        w_sum, r_sum = _EMPIRICAL_CACHE["by_regime_dir"][(direction, btc_regime)]
+        avg_r = r_sum / max(w_sum, 1e-6)
+        if w_sum >= 6.0 and avg_r <= -0.40:
+            adj -= 0.06
+
+    adj = max(-0.24, min(0.08, adj))
+    note_str = (" | " + " · ".join(notes)) if notes else ""
+    return adj, note_str
 
 # ─── ГОЛОВНА ФУНКЦІЯ СКОРИНГУ ──────────────────────────────────
 
@@ -391,19 +487,15 @@ def score_setup(
     # Додатково
     symbol: str = "",
     key_zones: dict = None,
+    setup_type: str = "",
+    btc_regime: str = "",
+    pinbar_aligned: bool = False,
+    sweep_aligned: bool = False,
 ) -> dict:
     """
-    Миттєво оцінює якість сетапу по 8 факторах.
-    
-    Returns:
-        {
-            "score": float (0.0-1.0),
-            "factors": dict з індивідуальними оцінками,
-            "verdict": str ("AUTO_EXECUTE" | "MANUAL_CONFIRM" | "SKIP"),
-            "rationale": str (людсько-зрозуміле пояснення),
-        }
+    V17.0: Оцінює сетап за 10 факторами + адаптивний score_bias + Емпірична R-пам'ять монет і патернів з SQLite.
     """
-    weights = _load_weights()
+    weights, score_bias, _ = _load_model_state()
 
     is_long = direction == "LONG"
     bos_aligned = bos_bull if is_long else bos_bear
@@ -411,7 +503,6 @@ def score_setup(
     fvg_naked = bull_fvg if is_long else bear_fvg
     is_impulse = is_impulse_bull if is_long else is_impulse_bear
     
-    # Отримуємо новинний фон
     news = get_news_sentiment(symbol)
     news_score = 0.5
     if is_long and news["status"] == "BULLISH": news_score = 1.0
@@ -419,10 +510,8 @@ def score_setup(
     elif is_long and news["status"] == "BEARISH": news_score = 0.1
     elif not is_long and news["status"] == "BULLISH": news_score = 0.1
     
-    # V10.2: Виправлена метрика імпульсу (використовуємо спрощений підхід)
-    body_to_atr = 0.8 if is_impulse else 0.3
+    body_to_atr = 0.8 if is_impulse else 0.45
 
-    # Рахуємо всі 9 факторів
     factors = {
         "rr_quality":       _score_rr_quality(entry, sl, tp1, tp2, direction),
         "volume_confirm":   _score_volume(rel_vol, vol_threshold),
@@ -430,37 +519,38 @@ def score_setup(
         "fvg_size":         _score_fvg_size(fvg_size_atr, fvg_min),
         "htf_confluence":   _score_htf_confluence(True, direction, is_htf_bullish, is_htf_bearish),
         "session_quality":  _score_session(session),
-        "smc_structure":    _score_smc_structure(bos_aligned, choch_aligned, ob_active, fvg_naked),
-        "impulse_quality":  _score_impulse(is_impulse, body_to_atr),
+        "smc_structure":    _score_smc_structure(bos_aligned, choch_aligned or sweep_aligned, ob_active, fvg_naked),
+        "impulse_quality":  _score_impulse(is_impulse, body_to_atr, setup_type=setup_type, pinbar_aligned=pinbar_aligned, sweep_aligned=sweep_aligned),
         "macro_confluence": _score_macro_confluence(direction),
         "news_sentiment":   news_score,
     }
 
-    # Зважена сума
-    total_score = sum(factors[k] * weights.get(k, 0.0) for k in factors)
+    total_score = sum(factors[k] * weights.get(k, 0.0) for k in factors) + score_bias
     
-    # V11: Confluence Bonus — тільки для справді виняткових сетапів
+    # Стриманий бонус конфлюенції (без штучного роздування всіх оцінок до 0.95)
     high_factors = sum(1 for v in factors.values() if v >= 0.85)
-    if high_factors >= 6:
-        total_score += 0.05
-    elif high_factors >= 4:
+    if high_factors >= 7:
         total_score += 0.03
+    elif high_factors >= 5:
+        total_score += 0.015
         
-    aff_bonus, aff_note = _get_symbol_affinity_bonus(symbol)
+    aff_bonus, aff_note = _get_empirical_memory_adjustment(symbol, direction, setup_type=setup_type, btc_regime=btc_regime)
     mtf_bonus = 0.0
     mtf_note = ""
+    if setup_type:
+        mtf_note += f" | 🧩 {setup_type}"
     if isinstance(key_zones, dict):
         pd_zone = key_zones.get("pd_zone", "EQUILIBRIUM")
         aligned_cnt = int(key_zones.get("mtf_bull_count", 3) if is_long else key_zones.get("mtf_bear_count", 3))
         if aligned_cnt >= 4:
-            mtf_bonus += 0.04
+            mtf_bonus += 0.025
             mtf_note += f" | 🧭 MTF {aligned_cnt}/5"
         elif aligned_cnt <= 2:
-            mtf_bonus -= 0.06
+            mtf_bonus -= 0.08
             mtf_note += f" | ⚠️ MTF слабкий ({aligned_cnt}/5)"
         if (is_long and pd_zone == "DISCOUNT") or (not is_long and pd_zone == "PREMIUM"):
-            mtf_bonus += 0.03
-            mtf_note += f" | 🎯 Зона {pd_zone}"
+            mtf_bonus += 0.025
+            mtf_note += f" | 🎯 {pd_zone}"
     total_score = _clamp(total_score + aff_bonus + mtf_bonus)
 
     # Вердикт
@@ -492,53 +582,68 @@ def score_setup(
     
     rationale = f"Score {total_score:.0%} | Сильні: {strong} | Слабкі: {weak}{aff_note}{mtf_note}"
 
+    factors_out = {k: round(v, 4) for k, v in factors.items()}
+    factors_out["_predicted_score"] = round(total_score, 4)
+    if setup_type:
+        factors_out["_setup_type"] = str(setup_type)
+    if btc_regime:
+        factors_out["_btc_regime"] = str(btc_regime)
+
     return {
         "score": round(total_score, 4),
-        "factors": {k: round(v, 4) for k, v in factors.items()},
+        "factors": factors_out,
         "verdict": verdict,
         "rationale": rationale,
     }
 
 
-# ─── САМОНАВЧАННЯ ──────────────────────────────────────────────
+# ─── САМОНАВЧАННЯ (V17.0 R-MULTIPLE ONLINE CALIBRATION) ────────
 
-def learn_from_trade(factors_snapshot: dict, outcome: str, pnl: float):
+def learn_from_trade(factors_snapshot: dict, outcome: str, pnl: float, is_virtual: bool = False):
     """
-    V14.3 Стабілізоване самонавчання з L2-регуляризацією до DEFAULT_WEIGHTS:
-    - Не знищує базові ваги SMC/R:R під час ринкових просадок.
-    - Коригує ваги пропорційно відхиленню фактора від середнього (0.55) із м'яким поверненням до еталону.
+    V17.0 Чесне самонавчання за R-мультиплікатором (pnl / $90), а не фейковим ярликом WIN на +$3:
+    - Коригує як ваги факторів, так і адаптивний зсув score_bias [-0.16, +0.05].
+    - Враховує нічні віртуальні угоди з вагою 0.40x, а реальні Bybit угоди з вагою 1.0x.
     """
-    weights = _load_weights()
-    lr = 0.012 if outcome == "WIN" else 0.008
-    sign = 1.0 if outcome == "WIN" else -1.0
+    weights, score_bias, stats = _load_model_state()
+    snap = factors_snapshot or {}
 
-    for factor_name, factor_score in (factors_snapshot or {}).items():
-        if factor_name not in weights:
+    r_mult = max(-1.5, min(5.0, float(pnl or 0.0) / 90.0))
+    # Цільова корисність: -1.0R -> 0.18 | +0.05R (мікро-Б/У +$4) -> 0.47 (НЕ перемога!) | +2.5R -> 0.96
+    target_utility = _sigmoid(r_mult, center=0.15, steepness=1.35)
+    pred_score = float(snap.get("_predicted_score", 0.76))
+    err = target_utility - pred_score
+
+    sample_w = 0.40 if is_virtual else 1.00
+    lr_w = 0.016 * sample_w
+    lr_b = 0.020 * sample_w
+
+    for factor_name, factor_val in snap.items():
+        if factor_name.startswith("_") or factor_name not in weights:
             continue
-        centered = float(factor_score) - 0.55
-        # Оновлюємо у бік факторів, що дали результат, + 5% L2-тяжіння до інституційного еталону DEFAULT_WEIGHTS
+        centered = float(factor_val) - 0.52
         target_prior = DEFAULT_WEIGHTS.get(factor_name, 0.10)
-        weights[factor_name] += lr * sign * centered + 0.05 * lr * (target_prior - weights[factor_name])
+        weights[factor_name] += lr_w * err * centered + 0.04 * lr_w * (target_prior - weights[factor_name])
 
     weights = _enforce_weight_bounds(weights)
-    
-    # Рахуємо статистику
-    stats_file = WEIGHTS_FILE
-    stats = {}
-    if os.path.exists(stats_file):
-        try:
-            with open(stats_file) as f:
-                stats = json.load(f).get("stats", {})
-        except Exception:
-            pass
-    
-    stats["total_learned"] = stats.get("total_learned", 0) + 1
-    stats["wins_learned"] = stats.get("wins_learned", 0) + (1 if outcome == "WIN" else 0)
-    stats["losses_learned"] = stats.get("losses_learned", 0) + (1 if outcome == "LOSS" else 0)
+    score_bias = max(-0.16, min(0.05, score_bias + lr_b * err + 0.03 * lr_b * (0.0 - score_bias)))
+    # Інвалідуємо кеш емпіричної пам'яті, щоб нова угода одразу враховувалась у наступному циклі
+    _EMPIRICAL_CACHE["ts"] = 0.0
+
+    prev_ema = float(stats.get("avg_r_ema", 0.0))
+    stats["avg_r_ema"] = round(prev_ema * 0.92 + r_mult * 0.08, 4)
+    stats["total_learned"] = int(stats.get("total_learned", 0)) + 1
+    if is_virtual:
+        stats["virtual_trades_learned"] = int(stats.get("virtual_trades_learned", 0)) + 1
+    else:
+        stats["real_trades_learned"] = int(stats.get("real_trades_learned", 0)) + 1
+    stats["wins_learned"] = int(stats.get("wins_learned", 0)) + (1 if r_mult >= 0.35 else 0)
+    stats["losses_learned"] = int(stats.get("losses_learned", 0)) + (1 if r_mult < 0.0 else 0)
     stats["last_learn"] = datetime.now().isoformat()
-    
-    _save_weights(weights, stats)
-    print(f"[QuantEngine] 🧠 Навчання: {outcome} PnL={pnl:+.2f} | Оновлено ваги ({stats['total_learned']} угод)")
+
+    _save_weights(weights, stats, score_bias=score_bias)
+    mode_tag = "VIRTUAL" if is_virtual else "REAL"
+    print(f"[QuantEngine] 🧠 R-Навчання ({mode_tag}): PnL={pnl:+.2f}$ ({r_mult:+.2f}R) | bias={score_bias:+.3f} | ema={stats['avg_r_ema']:+.2f}R ({stats['total_learned']} угод)")
 
 def optimize_weights_from_history(limit: int = 500):
     """

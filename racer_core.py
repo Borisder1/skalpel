@@ -113,9 +113,11 @@ def calc_key_zones(df: pd.DataFrame, htf_df: pd.DataFrame, live_price: float, at
     pullback_high = max(poc_price, mid_bar)
     retest_level = float((pullback_low + pullback_high) / 2.0)
 
-    # 3. Dealing Range & Premium / Discount Zone (TimeToTrade AI Зона)
-    range_h = float(np.max(h15[-48:])) if len(h15) >= 10 else res_level
-    range_l = float(np.min(l15[-48:])) if len(l15) >= 10 else sup_level
+    # 3. Dealing Range & Premium / Discount Zone на ЗАКРИТИХ свічках (без перемальовки поточної свічки)
+    closed_h15 = h15[-49:-1] if len(h15) >= 12 else h15
+    closed_l15 = l15[-49:-1] if len(l15) >= 12 else l15
+    range_h = float(np.max(closed_h15)) if len(closed_h15) > 0 else res_level
+    range_l = float(np.min(closed_l15)) if len(closed_l15) > 0 else sup_level
     range_span = max(range_h - range_l, atr_safe)
     range_pct = float(np.clip(((live_price - range_l) / range_span) * 100.0, 0.0, 100.0))
     if range_pct <= 42.0:
@@ -125,20 +127,22 @@ def calc_key_zones(df: pd.DataFrame, htf_df: pd.DataFrame, live_price: float, at
     else:
         pd_zone = "EQUILIBRIUM"
 
-    # 4. Multi-Timeframe Structure Matrix (D1, 4H, 1H, M30, M15) — 0 MB extra RAM
-    # D1 approximated from 4H 30 bars (~5 days), 4H from 4H EMA12, 1H from 15m EMA48, M30 from 15m EMA24, M15 from 15m EMA10
-    d1_ema = float(np.mean(c4[-24:])) if len(c4) >= 6 else live_price
-    h4_ema = float(np.mean(c4[-10:])) if len(c4) >= 4 else live_price
-    h1_ema = float(np.mean(c15[-40:])) if len(c15) >= 20 else live_price
-    m30_ema = float(np.mean(c15[-20:])) if len(c15) >= 12 else live_price
-    m15_ema = float(np.mean(c15[-9:])) if len(c15) >= 5 else live_price
+    # 4. Multi-Timeframe Structure Matrix на ЗАКРИТИХ свічках (D1, 4H, 1H, M30, M15 — чесний тренд без спайк-ілюзій)
+    c15_cl = float(c15[-2]) if len(c15) >= 2 else live_price
+    c4_cl = float(c4[-2]) if len(c4) >= 2 else live_price
+    d1_ema = float(np.mean(c4[-31:-1])) if len(c4) >= 8 else c4_cl
+    h4_ema = float(np.mean(c4[-13:-1])) if len(c4) >= 5 else c4_cl
+    h1_ema = float(np.mean(c15[-49:-1])) if len(c15) >= 22 else c15_cl
+    m30_ema = float(np.mean(c15[-25:-1])) if len(c15) >= 14 else c15_cl
+    m15_fast = float(np.mean(c15[-6:-1])) if len(c15) >= 6 else c15_cl
+    m15_slow = float(np.mean(c15[-15:-1])) if len(c15) >= 15 else c15_cl
 
     mtf_matrix = {
-        "D1": "BULLISH" if live_price >= d1_ema else "BEARISH",
-        "H4": "BULLISH" if live_price >= h4_ema else "BEARISH",
-        "H1": "BULLISH" if live_price >= h1_ema else "BEARISH",
-        "M30": "BULLISH" if live_price >= m30_ema else "BEARISH",
-        "M15": "BULLISH" if live_price >= m15_ema else "BEARISH",
+        "D1": "BULLISH" if c4_cl >= d1_ema else "BEARISH",
+        "H4": "BULLISH" if c4_cl >= h4_ema else "BEARISH",
+        "H1": "BULLISH" if c15_cl >= h1_ema else "BEARISH",
+        "M30": "BULLISH" if c15_cl >= m30_ema else "BEARISH",
+        "M15": "BULLISH" if (c15_cl >= m15_slow and m15_fast >= m15_slow * 0.9995) else "BEARISH",
     }
     bull_count = sum(1 for v in mtf_matrix.values() if v == "BULLISH")
     bear_count = sum(1 for v in mtf_matrix.values() if v == "BEARISH")
@@ -276,6 +280,10 @@ class RacerBar:
     choch_bull: bool = False
     choch_bear: bool = False
     ob_active: bool = False
+    pinbar_bull: bool = False
+    pinbar_bear: bool = False
+    sweep_bull: bool = False
+    sweep_bear: bool = False
     session: str = "Off"
 
 
@@ -304,6 +312,7 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
     last_sweep_low = np.nan
     last_sweep_high_bar = -1
     last_sweep_low_bar = -1
+    traded_ob_born_indices = set()
 
     current_setup = Setup()
 
@@ -406,96 +415,165 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
             elif current_setup.dir == -1 and (h[i] >= current_setup.sl or l[i] <= current_setup.tp1):
                 current_setup = Setup()
 
-        # V14 TimeToTrade AI 4-Bar Structure & Retest Window:
-        # Дозволяє як вхід на імпульсному пробої (BOS/CHoCH + FVG), так і вхід на BUY RETEST / SELL RETEST
-        # (коли FVG/OB сформувався 1-3 свічки тому, а поточна свічка тестує зону й закривається за трендом).
-        recent_bos_bull = bos_bull or choch_bull or any((bars[k].bos_bull or bars[k].choch_bull) for k in range(max(0, i - 4), i))
-        recent_bos_bear = bos_bear or choch_bear or any((bars[k].bos_bear or bars[k].choch_bear) for k in range(max(0, i - 4), i))
-        recent_sweep_bull = not np.isnan(last_sweep_low) and (i - last_sweep_low_bar) <= 5
-        recent_sweep_bear = not np.isnan(last_sweep_high) and (i - last_sweep_high_bar) <= 5
-        recent_bull_fvg = bull_fvg or any(bars[k].bull_fvg for k in range(max(0, i - 3), i))
-        recent_bear_fvg = bear_fvg or any(bars[k].bear_fvg for k in range(max(0, i - 3), i))
-
-        # Зберігаємо максимальний розмір FVG у вікні 3 свічок, щоб свічка ретесту мала валідний fvg_size_atr
-        window_fvg = max([bar.fvg_size_atr] + [bars[k].fvg_size_atr for k in range(max(0, i - 2), i)])
-        bar.fvg_size_atr = window_fvg
-
-        # Перевірка BUY RETEST / SELL RETEST (відскок від OB або FVG з бичачим/ведмежим закриттям)
+        # V17.0 TRUE SMC PATTERN ENGINE (Pin-Bar + Zone-Touch Retest + Liquidity Sweep + Anti-Top-Chasing):
+        cs = smc.candles if (smc and hasattr(smc, "candles")) else None
         lower_wick = min(o[i], c[i]) - l[i]
         upper_wick = h[i] - max(o[i], c[i])
-        is_bull_retest = (
-            c[i] > o[i]
-            and (ob_bull or recent_bull_fvg)
-            and (body_size >= atr[i] * 0.25 or lower_wick >= atr[i] * 0.30)
+        pin_bull = bool((cs and cs.bull_confirm) or (lower_wick >= max(body_size * 1.25, atr[i] * 0.28) and c[i] >= o[i]))
+        pin_bear = bool((cs and cs.bear_confirm) or (upper_wick >= max(body_size * 1.25, atr[i] * 0.28) and c[i] <= o[i]))
+        bar.pinbar_bull = pin_bull
+        bar.pinbar_bear = pin_bear
+
+        recent_bos_bull = bos_bull or choch_bull or any((bars[k].bos_bull or bars[k].choch_bull) for k in range(max(0, i - 10), i))
+        recent_bos_bear = bos_bear or choch_bear or any((bars[k].bos_bear or bars[k].choch_bear) for k in range(max(0, i - 10), i))
+        recent_sweep_bull = not np.isnan(last_sweep_low) and (i - last_sweep_low_bar) <= 5
+        recent_sweep_bear = not np.isnan(last_sweep_high) and (i - last_sweep_high_bar) <= 5
+        bar.sweep_bull = recent_sweep_bull
+        bar.sweep_bear = recent_sweep_bear
+
+        recent_bull_fvg = bull_fvg or any(bars[k].bull_fvg for k in range(max(0, i - 8), i))
+        recent_bear_fvg = bear_fvg or any(bars[k].bear_fvg for k in range(max(0, i - 8), i))
+        window_fvg = max([bar.fvg_size_atr] + [bars[k].fvg_size_atr for k in range(max(0, i - 8), i)])
+        bar.fvg_size_atr = window_fvg
+
+        # Справжня перевірка ДОТИКУ ціни до зони Order Block / FVG (усуває баг "Fake Retest", коли свічка висіла в повітрі!)
+        ob_untraded = bool(smc and smc.ob.valid and smc.ob.born_index not in traded_ob_born_indices and smc.ob.born_index < i)
+        bull_zone_high = float(smc.ob.high) if (ob_bull and ob_untraded and not np.isnan(smc.ob.high)) else np.nan
+        bull_zone_low = float(smc.ob.low) if (ob_bull and ob_untraded and not np.isnan(smc.ob.low)) else np.nan
+        bear_zone_low = float(smc.ob.low) if (ob_bear and ob_untraded and not np.isnan(smc.ob.low)) else np.nan
+        bear_zone_high = float(smc.ob.high) if (ob_bear and ob_untraded and not np.isnan(smc.ob.high)) else np.nan
+
+        touched_bull_zone = (not np.isnan(bull_zone_high)) and (l[i] <= bull_zone_high + atr[i] * 0.12) and (c[i] > bull_zone_low)
+        touched_bear_zone = (not np.isnan(bear_zone_low)) and (h[i] >= bear_zone_low - atr[i] * 0.12) and (c[i] < bear_zone_high)
+
+        is_bull_retest = bool(
+            touched_bull_zone
+            and (c[i] > o[i] or pin_bull)
+            and (body_size >= atr[i] * 0.22 or lower_wick >= atr[i] * 0.30)
         )
-        is_bear_retest = (
-            c[i] < o[i]
-            and (ob_bear or recent_bear_fvg)
-            and (body_size >= atr[i] * 0.25 or upper_wick >= atr[i] * 0.30)
+        is_bear_retest = bool(
+            touched_bear_zone
+            and (c[i] < o[i] or pin_bear)
+            and (body_size >= atr[i] * 0.22 or upper_wick >= atr[i] * 0.30)
         )
 
-        # Анти-клімакс фільтр: не заходити на хаях після 2.1 ATR без відкату
+        # Анти-клімакс фільтр: не купувати на виснажених свічках після 1.8 ATR без ретесту
         two_bar_move = abs(c[i] - o[max(0, i - 1)])
-        not_overextended = two_bar_move <= atr[i] * 2.1
+        not_overextended = two_bar_move <= atr[i] * 1.85
 
-        # Dealing Range check (40 bars) — не купувати на самому верху (>78%) і не шортити на самому дні (<22%)
-        dr_high = float(np.max(h[max(0, i - 40) : i + 1]))
-        dr_low = float(np.min(l[max(0, i - 40) : i + 1]))
+        # Dealing Range на попередніх 48 ЗАКРИТИХ свічках (не купувати в глибокому Premium >64% і не шортити в Discount <36%)
+        dr_slice_h = h[max(0, i - 48) : i] if i >= 5 else h[: i + 1]
+        dr_slice_l = l[max(0, i - 48) : i] if i >= 5 else l[: i + 1]
+        dr_high = float(np.max(dr_slice_h))
+        dr_low = float(np.min(dr_slice_l))
         dr_pct = ((c[i] - dr_low) / max(dr_high - dr_low, atr[i])) * 100.0
+        strong_trend_break = (adx[i] >= 25.0 and rel_vol >= max(1.25, vol_min * 1.35))
+        long_dr_ok = dr_pct <= (72.0 if strong_trend_break else 64.0)
+        short_dr_ok = dr_pct >= (28.0 if strong_trend_break else 36.0)
 
-        if rel_vol >= vol_min and not_overextended and not bar.is_sideways:
-            # LONG SETUP (Impulse або Buy Retest)
+        # Для миттєвого входу по імпульсу вимагаємо свіже зняття ліквідності (Sweep) або свіжий CHoCH/BOS з PinBar/Engulf,
+        # а для ретесту достатньо підтвердженого відскоку від зони OB/FVG (навіть на спокійнішому об'ємі 0.75 * vol_min)
+        vol_gate_ok = (rel_vol >= vol_min) or ((is_bull_retest or is_bear_retest) and rel_vol >= vol_min * 0.78)
+
+        if vol_gate_ok and not_overextended and not bar.is_sideways:
+            # LONG SETUP (1: Pin-Bar/Zone Retest, 2: Sweep Reversal, 3: Clean Non-Extended Displacement)
+            can_impulse_long = is_impulse_bull and (recent_sweep_bull or choch_bull or bos_bull)
+            bull_struct_ok = recent_bos_bull or recent_sweep_bull or (is_bull_retest and bool(smc and smc.structure.trend == 1))
             if (
                 bar.is_htf_bullish
-                and (recent_bos_bull or recent_sweep_bull)
+                and bull_struct_ok
                 and (recent_bull_fvg or ob_bull)
-                and (is_impulse_bull or is_bull_retest)
-                and dr_pct <= 78.0
+                and (is_bull_retest or can_impulse_long)
+                and long_dr_ok
                 and bar.fvg_size_atr >= fvg_min_size
             ):
-                swing_low = np.min(l[max(0, i - 5) : i + 1])
-                if not np.isnan(last_sweep_low) and (i - last_sweep_low_bar) < 10:
-                    swing_low = min(swing_low, last_sweep_low)
-                fvg_bot = h[i - 2] if bull_fvg else (smc.ob.low if (smc and smc.ob.valid and not np.isnan(smc.ob.low)) else swing_low)
+                swing_low = float(np.min(l[max(0, i - 5) : i + 1]))
+                if recent_sweep_bull and not np.isnan(last_sweep_low):
+                    swing_low = min(swing_low, float(last_sweep_low))
+                # Справжній структурний рівень стопа:
+                # - На RETEST / PINBAR_RETEST: за хвостом самої свічки відбою l[i] (та l[i-1]) + буфер 0.22 ATR!
+                # - На IMPULSE: за нижнім краєм FVG (h[i-2]) або свічею імпульсу l[i] — і якщо свічка розтягнулась >1.58 ATR від FVG, пропускаємо спайк і чекаємо RETEST!
+                if is_bull_retest:
+                    retest_wick_low = float(min(l[i], l[max(0, i - 1)]))
+                    ob_eq = float(0.5 * (smc.ob.low + smc.ob.high)) if (smc and smc.ob.valid and not np.isnan(smc.ob.low)) else retest_wick_low
+                    anchor_low = min(retest_wick_low, max(ob_eq, float(c[i]) - atr[i] * 1.35))
+                    max_allowed_atr = 1.65
+                else:
+                    fvg_origin_low = float(h[i - 2]) if bull_fvg else (
+                        float(0.5 * (smc.ob.low + smc.ob.high)) if (smc and smc.ob.valid and not np.isnan(smc.ob.low)) else swing_low
+                    )
+                    anchor_low = min(fvg_origin_low, float(l[i]))
+                    max_allowed_atr = 1.55
 
                 entry_price = float(c[i])
-                # V16.1 TradingView Structural Stop: стоп за FVG/Order Block (+0.22 ATR буфер, коридор 0.85..1.35 ATR і мін. 0.60% від ціни проти шумових шпильок!)
-                struct_sl = float(fvg_bot) - atr[i] * 0.22
+                struct_sl = float(anchor_low) - atr[i] * 0.22
                 struct_dist = entry_price - struct_sl if struct_sl < entry_price else atr[i] * sl_atr_mult
-                min_sl_dist = max(atr[i] * 0.85, entry_price * 0.0060)
-                max_sl_dist = max(min_sl_dist, atr[i] * 1.35)
-                risk = float(np.clip(struct_dist, min_sl_dist, max_sl_dist))
-                sl_price = float(entry_price - risk)
-                tp1_price = float(entry_price + risk * tp1_rr)
-                tp2_price = float(entry_price + risk * tp2_rr)
-                s_type = "BUY RETEST" if (not is_impulse_bull and is_bull_retest) else "BUY IMPULSE"
-                current_setup = Setup(True, 1, entry_price, sl_price, tp1_price, tp2_price, i, s_type, float(fvg_bot))
 
-            # SHORT SETUP (Impulse або Sell Retest)
+                if struct_dist <= atr[i] * max_allowed_atr:
+                    min_sl_dist = max(atr[i] * 0.85, entry_price * 0.0062)
+                    max_sl_dist = max(min_sl_dist, atr[i] * max_allowed_atr)
+                    risk = float(np.clip(struct_dist, min_sl_dist, max_sl_dist))
+                    sl_price = float(entry_price - risk)
+                    tp1_price = float(entry_price + risk * tp1_rr)
+                    tp2_price = float(entry_price + risk * tp2_rr)
+                    if is_bull_retest and pin_bull:
+                        s_type = "PINBAR_RETEST"
+                    elif is_bull_retest:
+                        s_type = "BUY RETEST"
+                    elif recent_sweep_bull:
+                        s_type = "SWEEP_REVERSAL"
+                    else:
+                        s_type = "BUY IMPULSE"
+                    if is_bull_retest and smc and smc.ob.valid:
+                        traded_ob_born_indices.add(smc.ob.born_index)
+                    current_setup = Setup(True, 1, entry_price, sl_price, tp1_price, tp2_price, i, s_type, float(anchor_low))
+
+            # SHORT SETUP (1: Pin-Bar/Zone Retest, 2: Sweep Reversal, 3: Clean Non-Extended Displacement)
             elif (
                 bar.is_htf_bearish
-                and (recent_bos_bear or recent_sweep_bear)
+                and (recent_bos_bear or recent_sweep_bear or (is_bear_retest and bool(smc and smc.structure.trend == -1)))
                 and (recent_bear_fvg or ob_bear)
-                and (is_impulse_bear or is_bear_retest)
-                and dr_pct >= 22.0
+                and (is_bear_retest or (is_impulse_bear and (recent_sweep_bear or choch_bear or bos_bear)))
+                and short_dr_ok
                 and bar.fvg_size_atr >= fvg_min_size
             ):
-                swing_high = np.max(h[max(0, i - 5) : i + 1])
-                if not np.isnan(last_sweep_high) and (i - last_sweep_high_bar) < 10:
-                    swing_high = max(swing_high, last_sweep_high)
-                fvg_top = l[i - 2] if bear_fvg else (smc.ob.high if (smc and smc.ob.valid and not np.isnan(smc.ob.high)) else swing_high)
+                swing_high = float(np.max(h[max(0, i - 5) : i + 1]))
+                if recent_sweep_bear and not np.isnan(last_sweep_high):
+                    swing_high = max(swing_high, float(last_sweep_high))
+                if is_bear_retest:
+                    retest_wick_high = float(max(h[i], h[max(0, i - 1)]))
+                    ob_eq = float(0.5 * (smc.ob.low + smc.ob.high)) if (smc and smc.ob.valid and not np.isnan(smc.ob.high)) else retest_wick_high
+                    anchor_high = max(retest_wick_high, min(ob_eq, float(c[i]) + atr[i] * 1.35))
+                    max_allowed_atr = 1.65
+                else:
+                    fvg_origin_high = float(l[i - 2]) if bear_fvg else (
+                        float(0.5 * (smc.ob.low + smc.ob.high)) if (smc and smc.ob.valid and not np.isnan(smc.ob.high)) else swing_high
+                    )
+                    anchor_high = max(fvg_origin_high, float(h[i]))
+                    max_allowed_atr = 1.55
 
                 entry_price = float(c[i])
-                struct_sl = float(fvg_top) + atr[i] * 0.22
+                struct_sl = float(anchor_high) + atr[i] * 0.22
                 struct_dist = struct_sl - entry_price if struct_sl > entry_price else atr[i] * sl_atr_mult
-                min_sl_dist = max(atr[i] * 0.85, entry_price * 0.0060)
-                max_sl_dist = max(min_sl_dist, atr[i] * 1.35)
-                risk = float(np.clip(struct_dist, min_sl_dist, max_sl_dist))
-                sl_price = float(entry_price + risk)
-                tp1_price = float(entry_price - risk * tp1_rr)
-                tp2_price = float(entry_price - risk * tp2_rr)
-                s_type = "SELL RETEST" if (not is_impulse_bear and is_bear_retest) else "SELL IMPULSE"
-                current_setup = Setup(True, -1, entry_price, sl_price, tp1_price, tp2_price, i, s_type, float(fvg_top))
+
+                if struct_dist <= atr[i] * max_allowed_atr:
+                    min_sl_dist = max(atr[i] * 0.85, entry_price * 0.0062)
+                    max_sl_dist = max(min_sl_dist, atr[i] * max_allowed_atr)
+                    risk = float(np.clip(struct_dist, min_sl_dist, max_sl_dist))
+                    sl_price = float(entry_price + risk)
+                    tp1_price = float(entry_price - risk * tp1_rr)
+                    tp2_price = float(entry_price - risk * tp2_rr)
+                    if is_bear_retest and pin_bear:
+                        s_type = "PINBAR_RETEST"
+                    elif is_bear_retest:
+                        s_type = "SELL RETEST"
+                    elif recent_sweep_bear:
+                        s_type = "SWEEP_REVERSAL"
+                    else:
+                        s_type = "SELL IMPULSE"
+                    if is_bear_retest and smc and smc.ob.valid:
+                        traded_ob_born_indices.add(smc.ob.born_index)
+                    current_setup = Setup(True, -1, entry_price, sl_price, tp1_price, tp2_price, i, s_type, float(anchor_high))
 
         bar.setup = dataclasses.replace(current_setup)
         bars.append(bar)

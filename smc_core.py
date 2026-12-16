@@ -40,6 +40,7 @@ class StructureState:
     last_swing_low: float = np.nan
     last_swing_high_index: int = -1
     last_swing_low_index: int = -1
+    trend: int = 0
     bos_bull: bool = False
     bos_bear: bool = False
     choch_bull: bool = False
@@ -149,17 +150,19 @@ def calc_htf_trend(df: pd.DataFrame, htf_df: pd.DataFrame, sma_period: int = 20)
     htf_idx = 0
     current_trend = 0
 
+    htf_bar_delta = np.timedelta64(4, "h")
     for i in range(len(df)):
         ts = ltf_ts[i]
-        while htf_idx + 1 < len(htf_ts) and htf_ts[htf_idx + 1] <= ts:
+        while htf_idx + 1 < len(htf_ts) and (htf_ts[htf_idx + 1] + htf_bar_delta) <= ts:
             htf_idx += 1
-        if not np.isnan(htf_sma[htf_idx]):
-            c_val = htf_close[htf_idx]
-            s_val = htf_sma[htf_idx]
-            f_val = htf_ema_fast[htf_idx] if not np.isnan(htf_ema_fast[htf_idx]) else c_val
-            if c_val > s_val or (c_val > s_val * 0.997 and f_val > s_val):
+        eff_idx = htf_idx if (htf_ts[htf_idx] + htf_bar_delta) <= ts else max(0, htf_idx - 1)
+        if not np.isnan(htf_sma[eff_idx]):
+            c_val = htf_close[eff_idx]
+            s_val = htf_sma[eff_idx]
+            f_val = htf_ema_fast[eff_idx] if not np.isnan(htf_ema_fast[eff_idx]) else c_val
+            if c_val > s_val and f_val >= s_val * 0.999:
                 current_trend = 1
-            elif c_val < s_val or (c_val < s_val * 1.003 and f_val < s_val):
+            elif c_val < s_val and f_val <= s_val * 1.001:
                 current_trend = -1
             else:
                 current_trend = 0
@@ -309,39 +312,47 @@ def analyze(
             structure.last_swing_low = pl
             structure.last_swing_low_index = i - swing_len
 
-        # ── 3. BOS / CHoCH (MARKET STRUCTURE SHIFT) ─────────────
-        body_top = max(o[i], c[i])
-        body_bottom = min(o[i], c[i])
-
-        # A body break of the last confirmed swing point
+        # ── 3. BOS / CHoCH (STATEFUL MARKET STRUCTURE SHIFT) ────
         bos_bull_now = not np.isnan(structure.last_swing_high) and c[i] > structure.last_swing_high
         bos_bear_now = not np.isnan(structure.last_swing_low) and c[i] < structure.last_swing_low
 
-        prev_bos_bull = structure.bos_bull
-        prev_bos_bear = structure.bos_bear
-        structure.bos_bull = bos_bull_now
-        structure.bos_bear = bos_bear_now
-        structure.choch_bull = bos_bull_now and prev_bos_bear
-        structure.choch_bear = bos_bear_now and prev_bos_bull
+        structure.bos_bull = False
+        structure.bos_bear = False
+        structure.choch_bull = False
+        structure.choch_bear = False
+
+        if bos_bull_now:
+            if structure.trend == -1:
+                structure.choch_bull = True
+            else:
+                structure.bos_bull = True
+            structure.trend = 1
+            structure.last_swing_high = np.nan
+        elif bos_bear_now:
+            if structure.trend == 1:
+                structure.choch_bear = True
+            else:
+                structure.bos_bear = True
+            structure.trend = -1
+            structure.last_swing_low = np.nan
 
         bull_mss = structure.bos_bull or structure.choch_bull
         bear_mss = structure.bos_bear or structure.choch_bear
 
-        # ── 4. ORDER BLOCK FORMATION (AGGRESSIVE SCALPING) ──────
-        # Invalidate old OB if price closes beyond it
+        # ── 4. ORDER BLOCK + FVG ZONE (TRUE ORIGIN CANDLE & MITIGATION) ──
         if ob.valid:
             if ob.bullish and c[i] < ob.low:
                 ob.valid = False
             elif not ob.bullish and c[i] > ob.high:
                 ob.valid = False
-            elif i - ob.born_index > 20:  # Швидкий таймаут для скальпінгу
+            elif i - ob.born_index > 18:
+                ob.valid = False
+            elif ob.already_traded:
                 ob.valid = False
 
-        # Формуємо OB (зону інтересу) на кожному сильному імпульсі з FVG
         bull_fvg_now = i >= 2 and l[i] > h[i - 2]
         bear_fvg_now = i >= 2 and h[i] < l[i - 2]
         
-        # Сильний імпульс - це або displacement свічка, або високий об'єм
         bull_disp = c[i] > o[i] and (c[i] - o[i]) > bar.atr * 0.5
         bear_disp = c[i] < o[i] and (o[i] - c[i]) > bar.atr * 0.5
 
@@ -349,23 +360,23 @@ def analyze(
             ob = OrderBlock(
                 valid=True,
                 bullish=True,
-                high=l[i],     # Верхня межа FVG
-                low=h[i-2],    # Нижня межа FVG
+                high=float(l[i]),
+                low=float(min(l[i - 2], l[i - 1])),
                 born_index=i,
                 displaced=True,
                 has_fvg=True,
-                already_traded=False
+                already_traded=False,
             )
         elif bear_fvg_now and (bear_disp or bar.strong_breakout_vol):
             ob = OrderBlock(
                 valid=True,
                 bullish=False,
-                high=l[i-2],   # Верхня межа FVG
-                low=h[i],      # Нижня межа FVG
+                high=float(max(h[i - 2], h[i - 1])),
+                low=float(h[i]),
                 born_index=i,
                 displaced=True,
                 has_fvg=True,
-                already_traded=False
+                already_traded=False,
             )
 
         bar.bull_fvg = bull_fvg_now

@@ -3,21 +3,21 @@ name: smc-quant-auditor
 description: Built-in trading, self-learning, and Render 512MB memory management skill for SMC Racer (Skalpel V16 TradingView 1:3 to 1:5 Asymmetric Ruler Model).
 ---
 
-# SMC Quant Auditor & Self-Evolution Skill (V16.2)
+# SMC Quant Auditor & Self-Evolution Skill (V17.0 — $30,000 Pool & True Pattern Consensus)
 
-## 1. Core Trading Philosophy (TradingView Ruler 1:3 to 1:5 Model)
-- **Fixed $100 Risk Unit (`1.0R = ~$100`):** `max_trade_risk_usd = 96.0` with `0.11%` round-trip Bybit taker fee included in position sizing and a `$11,040` (`115x` risk) hard notional cap so flash-wicks on low-ATR pairs can never slip past `~$100-$110`.
-- **Structural Stop-Loss (`0.85 – 1.35 ATR`, min `0.60%` of Entry):** Placed behind the SMC Order Block / FVG / Sweep Wick (`+0.22 ATR` buffer) with a `0.60%` minimum price distance so 1m bid/ask noise wicks and taker fees don't choke trades before the `1:3..1:5` move.
-- **Institutional Session Schedule & Sniper Gates (V16.2 Option A):**
-  - **`18:00 – 02:59 UTC` (`VIRTUAL-ONLY` AI Training Mode):** Zero real/demo orders during the Wall Street post-close & midnight liquidity drain (`0% WR` across 3 days); all valid signals enter `VIRTUAL_OPEN` silently for `QuantEngine` learning while active positions continue to be managed.
-  - **`03:00 – 06:59 UTC` (Early Asia Sniper):** Requires `ADX>=18, VOL>=0.85, MTF>=4/5, Score>=0.78`.
-  - **`07:00 – 17:59 UTC` (London + New York Prime):** Full institutional execution; hard-pause during BTC `MANIPULATION`/`VOLATILE` and `CHOP Sniper` (`ADX>=20, VOL>=0.90, MTF>=4/5, Score>=0.80`) during BTC `CHOP`.
-  - **Bybit `closed_pnl` Post-Close Grace Wait (`65s`):** Waits up to `65s` after position close for Bybit V5 `/v5/position/closed-pnl` indexing so SQLite always matches Bybit API cent-for-cent (eliminating `WOO +$153.60 vs +$12.50` fallback skew).
-- **Non-Choking 4-Phase Asymmetric Execution (`1:3.0` to `1:5.0`):**
-  - `Phase 1 (BE_TRIGGER = +1.30R)`: Closes **0%** of contracts and moves Bybit SL to `+0.25R` (`~+$22` locked).
-  - `Phase 1.5 (MID_TRAIL = +2.15R)`: Closes **0%** of contracts and steps Bybit SL up to `+1.15R` (`~+$105` guaranteed profit so `+2R` runners never fall back to `+$12`!).
-  - `Phase 2 (TP1 = 2.80R – 3.20R / 1:3.0)`: Closes **60%** of position in cash (`~+$180`) and moves SL on remaining 40% Runner to `+2.10R` (`+$80` locked).
-  - `Phase 3 (TP2 = 4.20R – 5.00R / 1:5.0)`: Exchange Take-Profit closes the remaining **40% Runner** (`+$360..+$400` realized total, or `+$300..+$500` on 100% exit).
+## 1. Core Trading Philosophy ($30,000 Dedicated Pool + TradingView Ruler 1:3 to 1:5)
+- **Dedicated $30,000.00 Capital Pool (`/data/capital_pool.json`):** Isolated from the giant `$303k+` Bybit Demo balance so the bot tracks exact bankroll equity (`$30,000 + realized + unrealized`), `% ROI`, proportional Kelly sizing (`0.30%` base = `$90` 1R, max `$98` with `0.11%` fees), and genuine drawdown guards (`4.0%` daily / `12.0%` session).
+- **100% Closed-Candle Non-Repainting SMC Patterns (`states[-2]` only):**
+  - Never trigger market entries on unclosed 15m candles (`states[-1]`).
+  - True price-touch `PINBAR_RETEST` / `BUY|SELL RETEST` (verifying `l[i] <= ob.high + 0.12*ATR`), `SWEEP_REVERSAL` (liquidity sweep + rejection), and non-extended displacement where the structural SL sits behind the true Order Block origin candle (`<= 1.48 ATR`, min `0.62%` price distance — never clipped mid-air inside an open FVG).
+- **Non-Choking 4-Stage Cash-Flow + Breathing Runner (`1:3.0` to `1:5.0`):**
+  - `Stage 1 (+1.65R)`: Banks **30%** of position in real cash (`~+$42`) and sets breathing SL on remaining 70% at `+0.15R` (survives 15m OB/FVG retests!).
+  - `Stage 1.5 (+2.30R)`: Steps SL on remaining 70% up to `+1.25R` (`~+$115` locked).
+  - `Stage 2 (TP1 = 1:3.0)`: Banks **40% more** (70% total in cash = `~+$148`) and trails SL on final 30% Macro Runner to `+1.85R`.
+  - `Stage 3 (TP2 = 1:4.8..1:5.0)`: Exchange Take-Profit closes final 30% Macro Runner (`+$280..+$360` total).
+- **Genuine R-Multiple Self-Learning & Empirical SQLite Memory (`quant_engine.py`):**
+  - Online logistic gradient on realized `R = pnl / 90.0` updating both factor weights and `score_bias [-0.16, +0.05]`.
+  - 60s cached `EmpiricalPatternMemory` weighting real trades `1.0x` and night `18:00–02:59 UTC` virtual trades `0.40x` across `(symbol)`, `(direction, setup_type)`, and `(direction, btc_regime)`.
 - **Protective Orders Safety (`cancel_stale_orders`):** Never cancel conditional `StopLoss`/`TakeProfit`/`reduceOnly` orders or orders belonging to active open positions.
 
 ## 2. Render 512MB RAM Strict Rules

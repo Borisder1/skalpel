@@ -224,7 +224,10 @@ def format_tabular_position_closed(pos: dict) -> str:
     )
     bal = float(pos.get("balance", 0) or 0)
     if bal > 0:
-        text += f"\n🏦 Баланс: <b>{bal:,.2f} USDT</b>"
+        pool_base = float(pos.get("allocated_capital", 30000.0) or 30000.0)
+        pool_net = bal - pool_base
+        pool_roi = (pool_net / pool_base) * 100.0 if pool_base > 0 else 0.0
+        text += f"\n🏦 Пул Бота ($30k): <b>{bal:,.2f} USDT</b> (<b>{pool_net:+,.2f}$ | {pool_roi:+.2f}%</b>)"
     return text
 
 
@@ -247,33 +250,34 @@ def format_tabular_tp1(pos: dict) -> str:
     sym = _sym(pos.get("symbol"))
     stage = pos.get("stage", "TP1_3R_HIT")
     if stage == "BE_LOCK":
-        text = _header(pos.get("direction", "LONG"), sym, "🔒 БЕЗУБИТОК +1.30R АКТИВОВАНО  ·  100% ЇДЕ ДО 1:3 ТА 1:5!")
+        text = _header(pos.get("direction", "LONG"), sym, "💰 +1.65R ВЗЯТО!  ·  30% У КИШЕНІ + СТОП У БЕЗУБИТКУ!")
         text += (
             "<blockquote>"
             f"💹 Поточна ціна   <code>{format_price(pos.get('current_price', 0))}</code>\n"
-            f"🛡 Новий Стоп Б/У <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(+$22 захищено, 0% зрізано!)</i>\n"
-            f"🎯 Наступна ціль  <code>{format_price(pos.get('tp1', 0))}</code>  <i>(1:3.0 = +$300 темп)</i>"
+            f"💵 Зафіксовано    <b>30% об'єму живими грошима (~+$42)</b>\n"
+            f"🛡 Дихаючий Б/У   <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(+0.15R — витримує ретести!)</i>\n"
+            f"🎯 Наступна ціль  <code>{format_price(pos.get('tp1', 0))}</code>  <i>(1:3.0 для 70% позиції)</i>"
             "</blockquote>"
         )
         return text
 
     if stage == "MID_TRAIL_2R":
-        text = _header(pos.get("direction", "LONG"), sym, "🛡️ ТРАЛ +2.15R АКТИВОВАНО  ·  +$105 ПРИБУТКУ ЗАБЕТОНОВАНО!")
+        text = _header(pos.get("direction", "LONG"), sym, "🛡️ ТРАЛ +2.30R АКТИВОВАНО  ·  +$115 ПРИБУТКУ ЗАБЕТОНОВАНО!")
         text += (
             "<blockquote>"
             f"💹 Поточна ціна     <code>{format_price(pos.get('current_price', 0))}</code>\n"
-            f"🛡 Новий Стоп +1.15R <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(~+$105 гарантовано, 0% зрізано!)</i>\n"
-            f"🎯 Прямуємо до 1:3  <code>{format_price(pos.get('tp1', 0))}</code>  <i>(фіксація 60% об'єму)</i>"
+            f"🛡 Новий Стоп +1.25R <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(~+$115 гарантовано!)</i>\n"
+            f"🎯 Прямуємо до 1:3  <code>{format_price(pos.get('tp1', 0))}</code>  <i>(фіксація ще 40% об'єму)</i>"
             "</blockquote>"
         )
         return text
 
-    text = _header(pos.get("direction", "LONG"), sym, "🎯 ЦІЛЬ 1:3.0 ВЗЯТО!  ·  +60% ЗАФІКСОВАНО В ВЕЛИКИЙ ПЛЮС!")
+    text = _header(pos.get("direction", "LONG"), sym, "🎯 ЦІЛЬ 1:3.0 ВЗЯТО!  ·  70% ЗАФІКСОВАНО В ВЕЛИКИЙ ПЛЮС!")
     text += (
         "<blockquote>"
         f"💹 Поточна ціна     <code>{format_price(pos.get('current_price', 0))}</code>\n"
-        f"🎯 Взятий TP1 (1:3) <code>{format_price(pos.get('tp1', 0))}</code>  <i>(60% у кишені!)</i>\n"
-        f"🛡 Стоп Runner +2R  <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(40% летить до 1:5!)</i>"
+        f"🎯 Взятий TP1 (1:3) <code>{format_price(pos.get('tp1', 0))}</code>  <i>(70% у кишені!)</i>\n"
+        f"🛡 Стоп Runner      <code>{format_price(pos.get('be_price', pos.get('entry_price', 0)))}</code>  <i>(+1.85R, 30% летить до 1:5!)</i>"
         "</blockquote>"
     )
     return text
