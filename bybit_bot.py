@@ -30,6 +30,27 @@ from telegram_notifier import (
     TELEGRAM_CHAT_ID,
 )
 import execution
+import demo_monitor
+from functools import wraps
+
+_order_lock = threading.RLock()
+_supervisor = None
+
+
+def serialized_entry(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with _order_lock:
+            if _supervisor and (not _supervisor.ready or time.monotonic() - _supervisor.last_sync > 45):
+                return None
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                if _supervisor:
+                    _supervisor.wake.set()
+    return wrapped
+
+
 import db_logger as db
 import math
 from db_logger import init_db, log_trade, update_trade_status, get_open_trades, get_trade_by_order_id, update_breakeven_status, is_blacklisted, blacklist_symbol, get_symbol_loss_count, cleanup_expired_blacklist, get_active_blacklist
@@ -340,6 +361,7 @@ def build_api_state_payload() -> dict:
     except Exception:
         payload["macro_events"] = []
         payload["macro_window"] = {}
+    payload["version"] = demo_monitor.VERSION
     return payload
 
 
@@ -797,6 +819,9 @@ def init_bybit(config: dict):
     
     # Активуємо режим Demo Trading для безпеки
     exchange.enableDemoTrading(True)
+    private = exchange.urls["api"]["private"].replace("{hostname}", exchange.hostname)
+    if private.rstrip("/") != "https://api-demo.bybit.com":
+        raise RuntimeError("Demo endpoint not confirmed")
 
     try:
         exchange.load_time_difference()
@@ -851,6 +876,7 @@ def _get_recent_equity_shield_multiplier() -> float:
     return 1.0
 
 
+@serialized_entry
 def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pct,
                        leverage=3.0, max_position_notional_pct=30.0, max_trade_risk_usd=96.0,
                        tp3=None, *, config, factors, score):
@@ -1414,6 +1440,10 @@ def _sync_real(exchange, t, positions, config):
             conn.execute("UPDATE trades SET initial_qty=?,entry_price=?,initial_risk=?,opened_ms=? WHERE id=?",
                          (qty, avg, risk, o["timestamp"], t["id"]))
         t.update(initial_qty=qty, entry_price=avg, initial_risk=risk, opened_ms=o["timestamp"])
+    prices = _supervisor.drain(t) if _supervisor else []
+    if pos:
+        prices.append(float(pos.get("markPrice") or pos.get("info", {}).get("markPrice") or 0))
+    demo_monitor.observe(t, prices)
     if pos:
         if execution.size(pos) > t["initial_qty"] or execution.pending(symbol):
             return False
@@ -1451,7 +1481,7 @@ def _sync_real(exchange, t, positions, config):
     return True
 
 
-def sync_open_trades(exchange, config):
+def sync_open_trades(exchange, config, *, include_virtual=True):
     ok = True
     with db.get_db_conn() as conn:
         symbols = conn.execute("SELECT symbol FROM intents").fetchall()
@@ -1464,9 +1494,14 @@ def sync_open_trades(exchange, config):
     positions = get_open_positions(exchange)
     trades = get_open_trades()
     real = [t for t in trades if t["status"] != "VIRTUAL_OPEN"]
+    if _supervisor:
+        _supervisor.track(real)
     owned = {(t["symbol"], t["direction"].lower()) for t in real}
     managed = [p for p in positions if (p["symbol"], str(p.get("side")).lower()) in owned
                and not execution.pending(p["symbol"])]
+    if _supervisor:
+        demo_monitor.report("positions", {"exchange":len(positions), "managed":len(managed),
+                            "unmatched":[p.get("symbol") for p in positions if p not in managed]})
     if len(positions) != len(managed):
         ok = False
     if manage_active_positions(exchange, managed, config):
@@ -1480,22 +1515,31 @@ def sync_open_trades(exchange, config):
             print("Reconciliation required", t["symbol"], exc)
             if "stop not confirmed" in str(exc):
                 send_telegram_message(f"ALERT {t['symbol']} SL not confirmed. Check Bybit Demo.")
-    for t in trades:
+    if include_virtual:
+        sync_virtual_trades(config)
+    return ok and not any(execution.pending(symbol) for (symbol,) in symbols)
+
+
+def sync_virtual_trades(config):
+    for t in get_open_trades():
         if t["status"] == "VIRTUAL_OPEN":
             try:
                 _sync_virtual(t, config)
             except Exception as exc:
                 print("Virtual history unavailable", t["symbol"], exc)
-    return ok
-
 
 
 def run_bot():
-    # Запускаємо Health-сервер для Render
-    start_health_server()
-    
-    # Ініціалізуємо БД
+    global _supervisor
+    if os.getenv("RENDER") and not os.path.isdir("/data"):
+        raise RuntimeError("Missing /data. Refusing to start with an empty ledger")
+    if os.name == "posix":
+        import fcntl
+        instance = open(db.DB_PATH + ".lock", "a")
+        fcntl.flock(instance, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    db.prepare_demo()
     init_db()
+    start_health_server()
     import feature_manager
     
     startup_config = load_dynamic_config()
@@ -1507,6 +1551,22 @@ def run_bot():
     pending_keys = set()
     pending_lock = threading.Lock()
     exchange = init_bybit(startup_config)
+    protection = init_bybit(startup_config)
+    _supervisor = demo_monitor.Monitor()
+
+    def reconcile():
+        with _order_lock:
+            cfg = load_dynamic_config()
+            _supervisor.ready = False
+            ok = sync_open_trades(protection, cfg, include_virtual=False)
+            pool = get_trading_pool_state(cfg, get_open_positions(protection))
+            permitted = execution.allowed(cfg, pool["pool_equity"])
+            demo_monitor.report("risk", {"equity":pool["pool_equity"], "permitted":permitted,
+                                        "demo":True, "dry_run":cfg.get("dry_run", True)})
+            _supervisor.ready = ok
+            return ok
+
+    _supervisor.start(protection, reconcile)
     try:
         start_bal_info = safe_api_call(exchange.fetch_balance) or {}
     except Exception as e_bal:
@@ -1531,7 +1591,7 @@ def run_bot():
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V17.1 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V17.2 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -1605,7 +1665,10 @@ def run_bot():
         CONFIG["vol_mult"] = min(float(CONFIG.get("vol_mult", 1.0)), float(active_filters["vol"]))
         CONFIG["fvg_min_size"] = active_filters["fvg"]
         try:
-            synced = sync_open_trades(exchange, CONFIG)
+            demo_monitor.report("scanner", {"cycle":cycle_index, "phase":"checking"})
+            sync_virtual_trades(CONFIG)
+            with _order_lock:
+                synced = _supervisor.ready and time.monotonic() - _supervisor.last_sync <= 45
             bal = safe_api_call(exchange.fetch_balance) or {}
             raw_demo_now = extract_usdt_equity(bal, fallback=0.)
             raw_free_now = float((bal.get("USDT") or {}).get("free") or 0)
@@ -1617,11 +1680,17 @@ def run_bot():
                 day_marker = today
                 _daily_loss_counter.update(count=0, day=today)
             if not execution.allowed(CONFIG, equity_now) or not synced or not raw_free_now > 0:
+                demo_monitor.report("scanner", {"cycle":cycle_index, "phase":"blocked",
+                                                "synced":synced,"margin":raw_free_now > 0})
                 print("New entries suspended, position management continues")
                 time.sleep(25)
                 continue
         except Exception as exc:
-            print("Risk check failed, entries suspended", exc)
+            try:
+                demo_monitor.report("scanner", {"phase":"blocked","reason":type(exc).__name__})
+            except Exception:
+                pass
+            print("Risk check failed, entries suspended", type(exc).__name__)
             time.sleep(25)
             continue
         # V9.1: Per-symbol progressive blacklist replaces global halt
@@ -1632,11 +1701,13 @@ def run_bot():
         
         # V11.1: WR-based CHOP throttle — пауза при поганому WR
         if time.time() < _chop_throttle_until:
+            demo_monitor.report("scanner", {"phase":"blocked","reason":"chop cooldown"})
             remaining = int(_chop_throttle_until - time.time())
             print(f"[{datetime.now()}] ⏸️ CHOP throttle: ще {remaining}с до відновлення")
             time.sleep(60)
             continue
         if _check_recent_wr():
+            demo_monitor.report("scanner", {"phase":"blocked","reason":"recent losses"})
             _chop_throttle_until = time.time() + 600  # 10 хвилин паузи
             send_telegram_message(
                 f"⚠️ <b>CHOP Throttle активовано</b>\n"
@@ -1652,6 +1723,7 @@ def run_bot():
             regime_result = check_market_regime(exchange)
             regime_name = regime_result.get('regime', 'UNKNOWN')
             if regime_name in ("MANIPULATION", "VOLATILE"):
+                demo_monitor.report("scanner", {"phase":"blocked","reason":regime_name})
                 print(f"[{datetime.now()}] 🛡️ BTC Regime Shield ({regime_name}): блокуємо нові входи під час вертольотів/маніпуляцій! Супроводжуємо відкриті угоди.")
                 time.sleep(30)
                 continue
@@ -1840,7 +1912,7 @@ def run_bot():
 
         process_pending_confirmations()
         # Синхронізація угод та скасування застарілих ордерів
-        cancel_stale_orders(exchange, CONFIG)
+        # Market intents are resolved by the supervisor. Do not cancel unrelated orders.
 
         cycle_scanned = 0
         cycle_setups = 0
@@ -2755,6 +2827,8 @@ def run_bot():
             pass
 
         # V15 Швидка реакція на ринок: пауза 25 сек замість 60 сек між колами радару
+        demo_monitor.report("scanner", {"cycle":cycle_index, "phase":"completed",
+                                        "pairs":cycle_scanned, "setups":cycle_setups})
         scan_sleep = max(15, int(CONFIG.get("scan_interval_sec", 25)))
         time.sleep(scan_sleep)
 

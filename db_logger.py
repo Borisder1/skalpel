@@ -7,7 +7,26 @@ from datetime import datetime
 
 # V11: Persistent Disk — якщо /data існує, зберігаємо БД там (переживає рестарти Render)
 _data_dir = "/data" if os.path.isdir("/data") else os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(_data_dir, "trades_history.db")
+DB_PATH = os.path.join(_data_dir, "skalpel_demo_v172.db")
+
+
+def prepare_demo():
+    """Called under the process lock, before any connection to the new database."""
+    from pathlib import Path
+    dest = Path(DB_PATH)
+    source = dest.with_name("trades_history.db")
+    if dest.exists() or not source.exists():
+        return
+    tmp = dest.with_suffix(".snapshot")
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+        with closing(sqlite3.connect(tmp)) as out:
+            src.backup(out)
+            if out.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise RuntimeError("Legacy SQLite integrity failure")
+            out.execute("PRAGMA journal_mode=DELETE")
+    os.replace(tmp, dest)
+    print("V17.2 copied legacy SQLite into independent Demo ledger")
+
 logger = logging.getLogger(__name__)
 
 # V10: Blacklist deduplication cache
@@ -109,6 +128,8 @@ def init_db():
         )
         from execution import migrate
         migrate(conn)
+        import demo_monitor
+        demo_monitor.migrate(conn)
     logger.info("База даних ініціалізована: %s", DB_PATH)
 
 
