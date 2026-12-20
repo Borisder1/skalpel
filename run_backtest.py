@@ -55,6 +55,18 @@ SYMBOL_MAP = {
 }
 
 
+def racer_config(equity):
+    import json
+    from pathlib import Path
+    from adaptive_filters import AdaptiveFilterManager
+    from strategy_diagnostics import policy
+    raw = json.loads(Path(__file__).with_name("active_config.json").read_text())
+    keys = ("liq_lookback", "adx_adaptive_window", "adx_adaptive_factor",
+            "risk_pct", "sl_atr_mult", "tp1_rr", "tp2_rr")
+    cfg = policy({k: raw[k] for k in keys}, AdaptiveFilterManager.LADDER[0])
+    return dict(cfg, initial_equity=equity)
+
+
 def resolve_symbol(s: str) -> str:
     return SYMBOL_MAP.get(s.upper(), s.replace("_", "/").upper())
 
@@ -99,18 +111,7 @@ def run_symbol(
     # 3. Analysis & Backtest
     if strategy_name == "racer":
         print("  🔍 Running Racer analysis...")
-        config = {
-            "initial_equity": params.initial_equity,
-            "risk_pct": 1.0,
-            "liq_lookback": 20,
-            "adx_thresh": 20,
-            "vol_mult": 1.5,
-            "fib_level": 0.618,
-            "fvg_min_size": 0.5,
-            "sl_atr_mult": params.risk_atr_mult,
-            "tp1_rr": params.rr_tp1,
-            "tp2_rr": params.rr_tp2
-        }
+        config = racer_config(params.initial_equity)
         states = analyze_racer(df, htf_df, config)
         print(f"  ✅ {len(states)} bars analyzed")
         print("  ⚙️  Running Racer backtest...")
@@ -223,6 +224,10 @@ def main():
         initial_equity=args.equity,
     )
 
+    if args.strategy == "racer":
+        print("Racer core only, excludes live gates and funding, gross unless costs configured")
+        if not args.csv:
+            args.symbols = [resolve_symbol(x).split(":")[0] + ":USDT" for x in args.symbols]
     all_results = []
 
     # ── OPTIMIZER MODE ────────────────────────────────────────────────────
@@ -230,14 +235,7 @@ def main():
         print("\n🔍 OPTIMIZER MODE")
         if args.strategy == "racer":
             grid = RACER_FAST_GRID if args.fast else RACER_GRID
-            base_config = {
-                "initial_equity": args.equity,
-                "risk_pct": 1.0,
-                "liq_lookback": 20,
-                "adx_thresh": 20,
-                "vol_mult": 1.5,
-                "fvg_min_size": 0.5,
-            }
+            base_config = racer_config(args.equity)
             opt_base_params = base_config
         else:
             grid = FAST_GRID if args.fast else DEFAULT_GRID
@@ -258,7 +256,8 @@ def main():
             htf_df = fetch_htf_ohlcv(sym_ccxt, "4h", days + 30)
 
         if args.strategy == "racer":
-            states = analyze_racer(df, htf_df, opt_base_params)
+            cut = int(len(df)*.7)
+            states = (df.iloc[:cut], htf_df[htf_df.timestamp < df.timestamp.iloc[cut]])
         else:
             states = smc_analyze(df, htf_df)
             
@@ -285,6 +284,9 @@ def main():
             # Walk-forward with best params
             best = opt_df.iloc[0].to_dict()
             print(f"\n📊 Best params: {best}")
+            if args.strategy == "racer":
+                states = (df, htf_df, cut)
+                best = {k: best[k] for k in grid}
             walk_forward(states, sym_ccxt, best, n_splits=3, strategy_name=args.strategy, base_params=opt_base_params)
 
         return

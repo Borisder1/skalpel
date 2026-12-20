@@ -1,4 +1,5 @@
 import os
+from strategy_diagnostics import Preview, CandleClock, Funnel, policy, quality, required_volume, M15, H4
 import time
 import threading
 import json
@@ -561,20 +562,6 @@ def extract_usdt_equity(balance: dict, fallback: float = 10000.0) -> float:
     return fallback
 
 
-def build_runtime_config(base_config: dict, dry_cycles_without_setups: int) -> dict:
-    """V16.1: М'яка адаптація тільки після повних 15-30 хв тиші (36+ циклів по 25с), без просідання в шум ADX<14."""
-    cfg = dict(base_config)
-
-    if dry_cycles_without_setups >= 36:
-        cfg["vol_mult"] = max(0.75, float(cfg.get("vol_mult", 0.90)) - 0.05)
-    if dry_cycles_without_setups >= 54:
-        cfg["fvg_min_size"] = max(0.05, float(cfg.get("fvg_min_size", 0.08)) - 0.02)
-    if dry_cycles_without_setups >= 72:
-        cfg["adx_thresh"] = max(14, int(cfg.get("adx_thresh", 16)) - 1)
-        cfg["adx_min"] = max(14.0, float(cfg.get("adx_min", 14.0)))
-        cfg["vol_multiplier_min"] = max(0.65, float(cfg.get("vol_multiplier_min", cfg.get("vol_mult", 0.85))) - 0.05)
-
-    return cfg
 
 
 
@@ -1585,13 +1572,15 @@ def run_bot():
     all_symbols = get_all_usdt_symbols(exchange)
     cycle_index = 0
     filter_manager = AdaptiveFilterManager()
+    clock = CandleClock()
+    preview = Preview()
     day_marker = None
     last_daily_report_day = None
 
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V17.2 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V18 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -1658,12 +1647,9 @@ def run_bot():
     while True:
         # Динамічно завантажуємо конфігурацію на початку кожного сканування
         base_config = load_dynamic_config()
-        CONFIG = build_runtime_config(base_config, dry_cycles_without_setups)
         active_filters = filter_manager.get_filters()
-        CONFIG["adx_min"] = active_filters["adx"]
-        CONFIG["vol_multiplier_min"] = active_filters["vol"]
-        CONFIG["vol_mult"] = min(float(CONFIG.get("vol_mult", 1.0)), float(active_filters["vol"]))
-        CONFIG["fvg_min_size"] = active_filters["fvg"]
+        CONFIG = policy(base_config, active_filters)
+        filter_status = filter_manager.get_status()
         try:
             demo_monitor.report("scanner", {"cycle":cycle_index, "phase":"checking"})
             sync_virtual_trades(CONFIG)
@@ -1719,6 +1705,7 @@ def run_bot():
         
         # V16.1: Активований захист від MANIPULATION / VOLATILE та Снайпер-фільтр для CHOP!
         regime_name = "UNKNOWN"
+        regime_result = {}
         try:
             regime_result = check_market_regime(exchange)
             regime_name = regime_result.get('regime', 'UNKNOWN')
@@ -1927,9 +1914,6 @@ def run_bot():
         passed_all = 0
         debug_logged = False
         
-        diag_pair = None
-        diag_margin = 1e9
-        diag_block = {}
 
         max_symbols = max(1, int(CONFIG.get("max_symbols", 52)))
         symbols_count = len(all_symbols)
@@ -1952,7 +1936,13 @@ def run_bot():
 
         print(f"[{datetime.now()}] 📡 Радар просканував усі {symbols_count} пар → завантажуємо OHLCV для {len(cycle_symbols)} найгарячіших...")
         try:
-            parallel_data = get_market_data_parallel(cycle_symbols, [(TIMEFRAME, 500), ("4h", 100)], exchange=exchange)
+            api_errors = {}
+            parallel_data = get_market_data_parallel(cycle_symbols, [(TIMEFRAME, 500), ("4h", 110)],
+                                                     exchange=exchange, errors=api_errors)
+            now_ms = int(time.time()*1000)
+            bucket = now_ms // M15 * M15
+            funnel = Funnel(cycle_symbols)
+            cycle_rate_limits += sum(v in ("HTTP_429", "BYBIT_10006_EMPTY") for v in api_errors.values())
             data_15m = parallel_data.get(TIMEFRAME, {})
             data_4h = parallel_data.get("4h", {})
         except Exception as e:
@@ -1963,7 +1953,8 @@ def run_bot():
         # V15: Плаваючі перцентильні рамки (Dynamic Floating Boundaries) + База відносної сили BTC (Relative Strength)
         btc_4bar_ret = 0.0
         btc_raw = data_15m.get("BTC/USDT:USDT")
-        if btc_raw and len(btc_raw) >= 7:
+        btc_ok = quality(btc_raw, M15, now_ms) is None
+        if btc_ok:
             try:
                 btc_c_now = float(btc_raw[-2][4])
                 btc_c_prev = float(btc_raw[-6][4])
@@ -1972,10 +1963,6 @@ def run_bot():
             except Exception:
                 btc_4bar_ret = 0.0
 
-        # V17.0 CRITICAL FIX: НЕ мутуємо CONFIG["vol_multiplier_min"] вниз до 0.42! Тримаємо здорову інституційну планку об'єму >= 0.72!
-        base_vol_floor = max(0.68, float(active_filters.get("vol", 0.72)))
-        CONFIG["vol_multiplier_min"] = base_vol_floor
-        CONFIG["vol_mult"] = base_vol_floor
 
         for symbol in cycle_symbols:
             # Критично для швидкості: не чекаємо кінця циклу, обробляємо підтвердження одразу між парами.
@@ -1985,7 +1972,16 @@ def run_bot():
                 raw_15m = data_15m.get(symbol)
                 raw_4h = data_4h.get(symbol)
                 
-                if not raw_15m or not raw_4h:
+                for tf, rows, step in (("15m", raw_15m, M15), ("4h", raw_4h, H4)):
+                    issue = quality(rows, step, now_ms)
+                    if issue:
+                        funnel.outcome[symbol] = f"{tf}_{issue}"
+                        break
+                if issue:
+                    continue
+                funnel.stages["fresh"] += 1
+                if not btc_ok:
+                    funnel.outcome[symbol] = "BTC_DATA"
                     continue
                     
                 df = pd.DataFrame(raw_15m, columns=["timestamp", "open", "high", "low", "close", "volume"])
@@ -1994,22 +1990,21 @@ def run_bot():
                 htf_df = pd.DataFrame(raw_4h, columns=["timestamp", "open", "high", "low", "close", "volume"])
                 htf_df["timestamp"] = pd.to_datetime(htf_df["timestamp"], unit="ms", utc=True)
                 
-                # V12: Зберігаємо повну точність float64 для цін та індикаторів (усунення похибок округлення)
-                if len(df) < MIN_CANDLES_REQUIRED or len(htf_df) < MIN_CANDLES_REQUIRED:
-                    print(f"[{datetime.now()}] ⚠️ Пропускаємо {symbol}: мало свічок")
-                    continue
                 pairs_with_enough_data += 1
-                cycle_scanned += 1
-
-                # 2. Проганяємо логіку Racer ТІЛЬКИ ПО ЗАКРИТІЙ 15-хвилинній свічці states[-2] (100% захист від перемальовки незакритої свічки states[-1]!)
-                states = analyze_racer(df, htf_df, CONFIG)
-                # Require the last closed bar and the current forming bar.
-                interval = 900000
-                current = int(time.time() * 1000) // interval * interval
-                if len(states) < 2 or [int(row[0]) for row in raw_15m[-2:]] != [current - interval, current]:
+                funnel.symbol = symbol
+                states = analyze_racer(df, htf_df, CONFIG, trace=funnel)
+                if len(states) < 2 or int(time.time()*1000)//M15*M15 != bucket:
+                    funnel.outcome[symbol] = "ROLLOVER"
                     continue
-                closed_state = states[-2]
-                last_state = closed_state
+                closed_state = last_state = states[-2]
+                if not all(math.isfinite(x) for x in (closed_state.adx, closed_state.atr,
+                                                       closed_state.rel_vol)) or closed_state.atr <= 0:
+                    funnel.outcome[symbol] = "INVALID_INDICATOR"
+                    continue
+                preview.observe(symbol, bucket, states, active_filters["label"])
+                cycle_scanned += 1
+                funnel.stages["evaluated"] += 1
+
 
                 if not pd.isna(getattr(closed_state, "adx", np.nan)):
                     pairs_with_valid_adx += 1
@@ -2022,11 +2017,6 @@ def run_bot():
                     fvg_v = max(recent_fvgs) if recent_fvgs else 0.0
                     fvg_t = float(CONFIG.get("fvg_min_size", 0.08))
                     
-                    margin = abs(adx_t - adx_v)
-                    if margin < diag_margin:
-                        diag_margin = margin
-                        diag_pair = symbol
-                        diag_block = {"adx": adx_v, "adx_t": adx_t, "vol": vol_v, "vol_t": vol_t, "fvg": fvg_v, "fvg_t": fvg_t}
                         
                     if adx_v < adx_t:
                         pairs_filtered_by_adx += 1
@@ -2065,17 +2055,20 @@ def run_bot():
                     print(f"[{datetime.now()}]   Final decision (setup_found): {setup_found}")
 
                 if last_state.setup and last_state.setup.valid:
+                    funnel.stages["core_long" if last_state.setup.dir == 1 else "core_short"] += 1
                     base_coin_check = symbol.split("/")[0].split(":")[0]
                     perm_bans = set(CONFIG.get("permanent_coin_blacklist", []))
                     if is_blacklisted(symbol) or base_coin_check in perm_bans:
                         print(f"[{datetime.now()}] 🚫 {symbol} у чорному списку — пропускаємо сетап")
+                        funnel.outcome[symbol] = "BLACKLIST"
                         continue
 
                     born_idx = last_state.setup.born_bar
                     birth_bar = states[born_idx] if 0 <= born_idx < len(states) else last_state
 
                     # Сетап має бути свіжим (не старішим за 3 закриті свічки)
-                    if (len(states) - 1 - born_idx) > 3:
+                    if (len(states) - 2 - born_idx) > 3:
+                        funnel.outcome[symbol] = "EXPIRED"
                         continue
 
                     setup_dir = "LONG" if last_state.setup.dir == 1 else "SHORT"
@@ -2086,17 +2079,24 @@ def run_bot():
                         _counter_trend = True
 
                     # Дедуплікація по часу свічки народження сетапу (1 сетап = 1 сигнал)
+                    funnel.outcome[symbol] = "DUPLICATE"
                     if last_setup_bars.get(symbol) != birth_bar.timestamp:
                         # Всі метрики сетапу беремо зі свічки його народження (birth_bar), а не з незакритої свічки!
                         adx_v = float(getattr(birth_bar, "adx", 0.0) or 0.0)
                         adx_t = float(getattr(birth_bar, "adx_threshold", CONFIG.get("adx_min", 12)))
                         vol_v = float(getattr(birth_bar, "rel_vol", 0.0) or 0.0)
-                        vol_t = float(CONFIG.get("vol_multiplier_min", CONFIG.get("vol_mult", 1.0)))
-                        fvg_v = float(getattr(birth_bar, "fvg_size_atr", 0.0) or 0.0)
+                        vol_t = required_volume(last_state.setup.setup_type, CONFIG["vol_multiplier_min"])
+                        fvg_v = float(birth_bar.bull_size if setup_dir == "LONG" else birth_bar.bear_size)
                         fvg_t = float(CONFIG.get("fvg_min_size", 0.08))
                         atr_v = float(getattr(birth_bar, "atr", 0.0) or getattr(closed_state, "atr", 0.0) or 0.0)
 
-                        if adx_v < adx_t or vol_v < vol_t or fvg_v < fvg_t or atr_v <= 0:
+                        funnel.stages["unique"] += 1
+                        if atr_v <= 0 or not math.isfinite(atr_v):
+                            funnel.outcome[symbol] = "INVALID_ATR"
+                            continue
+                        if not funnel.check(symbol, setup_dir, {
+                                "ADX": (adx_v, adx_t, 2.), "VOL": (vol_v, vol_t, vol_t*.1),
+                                "FVG": (fvg_v, fvg_t, .02)}):
                             reason = f"ADX {adx_v:.2f}/{adx_t:.2f}, VOL {vol_v:.2f}/{vol_t:.2f}, FVG {fvg_v:.4f}/{fvg_t:.4f}"
                             record_event("setup_blocked_by_runtime_filters", {"symbol": symbol, "reason": reason})
                             print(f"[{datetime.now()}] 🧱 Сетап {symbol} заблоковано runtime-фільтрами: {reason}")
@@ -2110,27 +2110,37 @@ def run_bot():
                         if time.time() < _dir_cooldown_until.get(direction, 0.0):
                             rem_m = int((_dir_cooldown_until[direction] - time.time()) / 60)
                             print(f"[{datetime.now()}] 🧊 Охолодження напрямку {direction} ще {rem_m} хв після серії стопів — пропускаємо {symbol}")
+                            funnel.outcome[symbol] = "COOLDOWN"
                             continue
 
                         # V17.0: Суворий контроль відриву ціни від закритої сигнальної свічки (<= 0.65 ATR замість 1.5 ATR — не доганяємо поїзд!)
                         live_price = float(df["close"].iloc[-1])
+                        if ((direction == "LONG" and not setup.sl < live_price < setup.tp1)
+                                or (direction == "SHORT" and not setup.tp1 < live_price < setup.sl)):
+                            funnel.outcome[symbol] = "INVALIDATED"
+                            last_setup_bars[symbol] = birth_bar.timestamp
+                            continue
                         if direction == "LONG" and (live_price - float(birth_bar.c)) > atr_v * 0.65:
                             print(f"[{datetime.now()}] ⏭️ Пропускаємо {symbol} LONG: ціна вже втекла на +{(live_price - float(birth_bar.c))/atr_v:.2f} ATR (>0.65 ATR)")
-                            last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "WAIT_PRICE"
                             continue
                         if direction == "SHORT" and (float(birth_bar.c) - live_price) > atr_v * 0.65:
                             print(f"[{datetime.now()}] ⏭️ Пропускаємо {symbol} SHORT: ціна вже втекла на -{(float(birth_bar.c) - live_price)/atr_v:.2f} ATR (>0.65 ATR)")
-                            last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "WAIT_PRICE"
                             continue
 
                         # V15 Exhaustion Cap + Relative Strength Alpha Filter відносно BTC:
                         rs_alpha_bonus = 0.0
-                        if len(df) >= 20:
-                            c_start = float(df["close"].iloc[0])
-                            day_move_pct = abs(live_price - c_start) / max(c_start, 1e-10) * 100.0
+                        if len(df) < 82:
+                            funnel.outcome[symbol] = "SHORT_20H_HISTORY"
+                            continue
+                        if len(df) >= 82:
+                            c_start = float(df["close"].iloc[-82])
+                            day_move_pct = abs(float(df["close"].iloc[-2]) - c_start) / c_start * 100.
                             if day_move_pct > 30.0:
                                 print(f"[{datetime.now()}] 🥵 Exhaustion Cap: {symbol} вже пролетів {day_move_pct:.1f}% за 20г — не ловимо перегрітий екстремум")
                                 last_setup_bars[symbol] = birth_bar.timestamp
+                                funnel.outcome[symbol] = "EXHAUSTION"
                                 continue
                         if len(df) >= 7 and symbol != "BTC/USDT:USDT":
                             c_prev4 = float(df["close"].iloc[-6])
@@ -2139,10 +2149,12 @@ def run_bot():
                             if direction == "LONG" and rel_strength < -0.015:
                                 print(f"[{datetime.now()}] 📉 Слабша за BTC ({rel_strength*100:+.2f}%): пропускаємо слабкий LONG {symbol}")
                                 last_setup_bars[symbol] = birth_bar.timestamp
+                                funnel.outcome[symbol] = "BTC_RS"
                                 continue
                             if direction == "SHORT" and rel_strength > 0.015:
                                 print(f"[{datetime.now()}] 📈 Сильніша за BTC ({rel_strength*100:+.2f}%): не шортимо лідера ринку {symbol}")
                                 last_setup_bars[symbol] = birth_bar.timestamp
+                                funnel.outcome[symbol] = "BTC_RS"
                                 continue
                             if (direction == "LONG" and rel_strength > 0.004) or (direction == "SHORT" and rel_strength < -0.004):
                                 rs_alpha_bonus = 0.03
@@ -2159,13 +2171,16 @@ def run_bot():
                         rev_sig = str(key_zones.get("reversal_signal", "NONE"))
 
                         # 1. Захист від входу "в стіну" 4H рівня або на перекупленості/перепроданості
+                        if not all(math.isfinite(x) for x in (rsi_now, dist_res, dist_sup, range_pct)):
+                            funnel.outcome[symbol] = "INVALID_METRIC"
+                            continue
                         if direction == "LONG" and (rsi_now > 67.0 or dist_res < 0.65):
                             print(f"[{datetime.now()}] 🧱 Пропускаємо {symbol} LONG: впирається в 4H Опір ({dist_res:.2f} ATR) або перекуплений RSI={rsi_now:.1f}")
-                            last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "RSI_OR_WALL"
                             continue
                         if direction == "SHORT" and (rsi_now < 33.0 or dist_sup < 0.65):
                             print(f"[{datetime.now()}] 🧱 Пропускаємо {symbol} SHORT: впирається в 4H Підтримку ({dist_sup:.2f} ATR) або перепроданий RSI={rsi_now:.1f}")
-                            last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "RSI_OR_WALL"
                             continue
 
                         # 2. V17.0 TimeToTrade AI: Справжні зони Discount/Equilibrium для LONG (<=64%) і Premium/Equilibrium для SHORT (>=36%)
@@ -2173,11 +2188,11 @@ def run_bot():
                         min_short_rng = 28.0 if (adx_v >= 25.0 and vol_v >= 1.25) else 36.0
                         if direction == "LONG" and (range_pct > max_long_rng or mtf_bull < 3 or rev_sig == "BEARISH_CHOCH"):
                             print(f"[{datetime.now()}] 🧭 Пропускаємо {symbol} LONG (Зона Premium/MTF): Зона={pd_zone} ({range_pct:.0f}%>{max_long_rng:.0f}%), MTF Bull={mtf_bull}/5, Rev={rev_sig}")
-                            last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "RANGE_MTF_REV"
                             continue
                         if direction == "SHORT" and (range_pct < min_short_rng or mtf_bear < 3 or rev_sig == "BULLISH_CHOCH"):
                             print(f"[{datetime.now()}] 🧭 Пропускаємо {symbol} SHORT (Зона Discount/MTF): Зона={pd_zone} ({range_pct:.0f}%<{min_short_rng:.0f}%), MTF Bear={mtf_bear}/5, Rev={rev_sig}")
-                            last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "RANGE_MTF_REV"
                             continue
 
                         # 3. V17.0 TradingView Structural Stop-Loss за справжнім Order Block / Rejection Wick (0.85..1.65 ATR, мін. 0.62% від ціни — БЕЗ різання стопа посеред FVG!):
@@ -2188,7 +2203,7 @@ def run_bot():
                             raw_struct = (live_price - float(setup.sl)) if float(setup.sl) < live_price else (atr_v * sl_mult_cfg)
                             if raw_struct > atr_v * 1.72:
                                 print(f"[{datetime.now()}] ⏳ {symbol} LONG перерозтягнутий ({raw_struct/atr_v:.2f} ATR до стопа) — чекаємо RETEST замість входу на хаях!")
-                                last_setup_bars[symbol] = birth_bar.timestamp
+                                funnel.outcome[symbol] = "WAIT_RETEST"
                                 continue
                             sl_dist = float(np.clip(raw_struct, min_sl_floor, max_sl_ceil))
                             setup.entry = live_price
@@ -2196,13 +2211,13 @@ def run_bot():
                             wall_room_r = (dist_res * atr_v) / max(sl_dist, 1e-10)
                             if wall_room_r < 2.2 and int(key_zones.get("res_touches", 1)) >= 2 and adx_v < 26.0:
                                 print(f"[{datetime.now()}] 📐 Мало простору до 4H Опору ({wall_room_r:.1f}R < 2.2R для моделі 1:3): пропускаємо {symbol} LONG")
-                                last_setup_bars[symbol] = birth_bar.timestamp
+                                funnel.outcome[symbol] = "WALL_ROOM"
                                 continue
                         else:
                             raw_struct = (float(setup.sl) - live_price) if float(setup.sl) > live_price else (atr_v * sl_mult_cfg)
                             if raw_struct > atr_v * 1.72:
                                 print(f"[{datetime.now()}] ⏳ {symbol} SHORT перерозтягнутий ({raw_struct/atr_v:.2f} ATR до стопа) — чекаємо RETEST замість шорту на дні!")
-                                last_setup_bars[symbol] = birth_bar.timestamp
+                                funnel.outcome[symbol] = "WAIT_RETEST"
                                 continue
                             sl_dist = float(np.clip(raw_struct, min_sl_floor, max_sl_ceil))
                             setup.entry = live_price
@@ -2210,7 +2225,7 @@ def run_bot():
                             wall_room_r = (dist_sup * atr_v) / max(sl_dist, 1e-10)
                             if wall_room_r < 2.2 and int(key_zones.get("sup_touches", 1)) >= 2 and adx_v < 26.0:
                                 print(f"[{datetime.now()}] 📐 Мало простору до 4H Підтримки ({wall_room_r:.1f}R < 2.2R для моделі 1:3): пропускаємо {symbol} SHORT")
-                                last_setup_bars[symbol] = birth_bar.timestamp
+                                funnel.outcome[symbol] = "WALL_ROOM"
                                 continue
 
                         # 4. V16.2 Institutional Session Schedule (Option A):
@@ -2226,16 +2241,19 @@ def run_bot():
                         if regime_name == "CHOP" and (adx_v < 20.0 or vol_v < 0.90 or aligned_mtf_now < 4):
                             print(f"[{datetime.now()}] 🛑 CHOP Sniper Gate: Пропускаємо слабкий сетап {symbol} {direction} під час флету BTC (ADX={adx_v:.1f}, VOL={vol_v:.2f}, MTF={aligned_mtf_now}/5)")
                             last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "CHOP"
                             continue
 
                         if is_early_asia_hours and (adx_v < 18.0 or vol_v < 0.85 or aligned_mtf_now < 4):
                             print(f"[{datetime.now()}] 🌙 Early Asia Shield ({utc_hr:02d}:00 UTC): Пропускаємо слабкий азійський шум {symbol} {direction} (ADX={adx_v:.1f}, VOL={vol_v:.2f}, MTF={aligned_mtf_now}/5)")
                             last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "ASIA"
                             continue
 
                         if direction == "SHORT" and (adx_v < 18.0 or vol_v < 0.80 or (mtf_bear < 4 and _direction_bias != "BEARISH")):
                             print(f"[{datetime.now()}] 🩸 Anti-Short-Squeeze Gate: Слабкий тиск продавців для SHORT {symbol} (ADX={adx_v:.1f}, VOL={vol_v:.2f}, MTF Bear={mtf_bear}/5, BTC={_direction_bias})")
                             last_setup_bars[symbol] = birth_bar.timestamp
+                            funnel.outcome[symbol] = "SHORT_GUARD"
                             continue
 
                         is_htf_bullish = bool(getattr(birth_bar, "is_htf_bullish", False))
@@ -2270,10 +2288,12 @@ def run_bot():
                         if not levels_ok:
                             record_event("invalid_levels", {"symbol": symbol, "direction": direction, "reason": levels_reason})
                             print(f"[{datetime.now()}] ⛔ Некоректний сетап {symbol}: {levels_reason}")
+                            funnel.outcome[symbol] = "LEVELS"
                             continue
 
                         last_setup_bars[symbol] = birth_bar.timestamp
                         cycle_setups += 1
+                        funnel.stages["setups"] += 1
                         direction_str = "LONG 🟢" if setup.dir == 1 else "SHORT 🔴"
 
                         risk_abs = abs(setup.entry - setup.sl)
@@ -2372,6 +2392,7 @@ def run_bot():
                             if regime_name == "TREND" and (aligned_mtf < 5 or conf < 0.88):
                                 print(f"[{datetime.now()}] 🛡️ BTC Macro Gate: Блокуємо контр-тренд {symbol} {direction} проти сильного BTC {regime_name} ({_direction_bias})")
                                 last_setup_bars[symbol] = birth_bar.timestamp
+                                funnel.outcome[symbol] = "COUNTERTREND"
                                 continue
                             auto_thresh = max(auto_thresh, 0.82)
                             print(f"[{datetime.now()}] ⚠️ Контр-тренд сетап для {symbol} — підвищено поріг до {auto_thresh:.2f}")
@@ -2383,6 +2404,7 @@ def run_bot():
                             if m_win.get("in_danger_zone"):
                                 ev_info = m_win.get("next_event") or {}
                                 print(f"[{datetime.now()}] 🇺🇸 US Macro Shield: Пропускаємо {symbol} під час виходу новин США {ev_info.get('k', 'USD')}")
+                                funnel.outcome[symbol] = "NEWS"
                                 continue
                         except Exception:
                             pass
@@ -2414,9 +2436,14 @@ def run_bot():
                                         )
                                 except Exception as e_vn:
                                     print(f"[{datetime.now()}] ⚠️ Помилка відкриття нічної VIRTUAL позиції: {e_vn}")
+                            funnel.outcome[symbol] = "NIGHT_POLICY"
                             continue
 
                         # Нижчі бали (conf < auto_thresh) йдуть тихо у VIRTUAL для навчання БД
+                        if not math.isfinite(conf):
+                            funnel.outcome[symbol] = "INVALID_METRIC"
+                            continue
+                        funnel.check(symbol, direction, {"SCORE": (conf, auto_thresh, .05)})
                         if conf < auto_thresh:
                             if conf >= 0.55:
                                 print(f"[{datetime.now()}] 🧠 Score {conf:.2f} < {auto_thresh:.2f}. Відкриваємо ВІРТУАЛЬНУ позицію для {symbol}")
@@ -2445,8 +2472,10 @@ def run_bot():
                             else:
                                 print(f"[{datetime.now()}] 🚫 Score {conf:.2f} < {auto_thresh:.2f} — {symbol} ЗАБЛОКОВАНО (hard gate)")
                                 record_event("setup_blocked_by_hard_gate", {"symbol": symbol, "score": conf, "threshold": auto_thresh})
+                            funnel.outcome[symbol] = "SCORE"
                             continue
                         
+                        funnel.stages["score_pass"] += 1
                         # --- V15: Генерація легкого графіка-прогнозу (Pillow, 0.02s, <2MB RAM) + Мультимодальний AI ---
                         chart_png_bytes = b""
                         forecast_ua = ""
@@ -2534,6 +2563,7 @@ def run_bot():
                         has_duplicate = any(p.get("symbol") == symbol for p in positions)
                         if has_duplicate:
                             print(f"[{datetime.now()}] ℹ️ {symbol} вже має відкриту позицію на Bybit — пропускаємо")
+                            funnel.outcome[symbol] = "POSITION"
                             continue
 
                         # V13 Анти-кореляційний захист: не більше 2 одночасних позицій в один бік (LONG або SHORT)
@@ -2545,6 +2575,7 @@ def run_bot():
                         max_same_dir = int(CONFIG.get("max_same_direction_positions", 2))
                         if same_dir_count >= max_same_dir:
                             print(f"[{datetime.now()}] 🛡️ Анти-кореляція: вже відкрито {same_dir_count}/{max_same_dir} позицій у напрямку {direction} — пропускаємо {symbol}")
+                            funnel.outcome[symbol] = "SIDE_LIMIT"
                             continue
                             
                         max_positions = int(CONFIG.get("max_concurrent_positions", 4))
@@ -2564,6 +2595,7 @@ def run_bot():
                                     for t in (get_open_trades() or [])
                                 )
                                 if already_virtual:
+                                    funnel.outcome[symbol] = "VIRTUAL_EXISTS"
                                     continue
                             except Exception:
                                 pass
@@ -2581,6 +2613,7 @@ def run_bot():
                                 quant_score=conf,
                                 factors_snapshot=factors_snapshot,
                             )
+                            funnel.outcome[symbol] = "VIRTUAL_POLICY"
                             continue
 
                         if require_confirmation and TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID and not is_auto_execute:
@@ -2589,17 +2622,24 @@ def run_bot():
                             symbol_open_orders = get_open_orders(exchange, symbol)
                             if has_same_direction_open_order(symbol_open_orders, signal_payload["direction"]):
                                 record_event("order_already_exists", {"symbol": symbol, "direction": signal_payload["direction"], "phase": "enqueue"})
+                                funnel.outcome[symbol] = "OPEN_ORDER"
                                 continue
                             with pending_lock:
                                 if signal_key in pending_keys:
+                                    funnel.outcome[symbol] = "PENDING"
                                     continue
                                 pending_signals[signal_id] = {"signal": signal_payload, "created_at": time.time(), "approved": None}
                                 pending_keys.add(signal_key)
                             record_event("confirm", {"symbol": symbol, "direction": signal_payload["direction"], "phase": "request"})
                             send_signal_with_buttons(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, {**signal_payload, "id": signal_id})
+                            funnel.outcome[symbol] = "CONFIRMATION"
                             continue
 
+                        if int(time.time()*1000)//M15*M15 != bucket:
+                            funnel.outcome[symbol] = "ROLLOVER"
+                            continue
                         if CONFIG.get("dry_run", True):
+                            funnel.outcome[symbol] = "DRY_RUN"
                             print(f"[{datetime.now()}] 🧪 dry_run=true, ордер НЕ відправлено для {symbol}")
                             send_signal(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, signal_payload)
                         else:
@@ -2617,6 +2657,7 @@ def run_bot():
                                 max_trade_risk_usd=CONFIG.get("max_trade_risk_usd", 96.0),
                                 tp3=setup.tp2,
                             )
+                            funnel.outcome[symbol] = "ORDER_RETURNED" if order else "ORDER_SKIPPED"
                             if order and TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
                                 send_position_opened(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, {
                                     "symbol": symbol,
@@ -2653,35 +2694,47 @@ def run_bot():
             except BadSymbol as e:
                 cycle_invalid_symbols += 1
                 print(f"[{datetime.now()}] ⚠️ Пропускаємо невалідний символ {symbol}: {e}")
+                funnel.outcome[symbol] = "ERROR"
                 continue
             except RateLimitExceeded as e:
                 cycle_rate_limits += 1
                 print(f"[{datetime.now()}] ⚠️ Rate limit на {symbol}. Чекаємо 8с: {e}")
                 time.sleep(8)
+                funnel.outcome[symbol] = "ERROR"
                 continue
             except Exception as e:
                 import traceback
                 if "Symbol Is Invalid" in str(e):
                     cycle_invalid_symbols += 1
                     print(f"[{datetime.now()}] ⚠️ Пропускаємо невалідний символ {symbol}: {e}")
+                    funnel.outcome[symbol] = "ERROR"
                     continue
                 if "Too many visits" in str(e):
                     cycle_rate_limits += 1
                     print(f"[{datetime.now()}] ⚠️ Rate limit на {symbol}. Чекаємо 8с: {e}")
                     time.sleep(8)
+                    funnel.outcome[symbol] = "ERROR"
                     continue
                 print(f"[{datetime.now()}] ⚠️ Помилка на {symbol}: {e}")
                 print(traceback.format_exc())
                 time.sleep(1)
+                funnel.outcome[symbol] = "ERROR"
                 continue
 
 
-        if cycle_setups == 0:
-            dry_cycles_without_setups += 1
-        else:
-            dry_cycles_without_setups = 0
 
-        ladder_result = filter_manager.report_cycle(setups_found=cycle_setups, btc_regime=regime_name if 'regime_name' in locals() else "UNKNOWN")
+        healthy = (bool(cycle_symbols) and cycle_scanned == len(cycle_symbols)
+                   and regime_name != "UNKNOWN" and not {"ERROR", "ROLLOVER", "INVALID_METRIC", "INVALID_ATR"}.intersection(funnel.outcome.values()))
+        if healthy:
+            dry_cycles_without_setups = 0 if cycle_setups else dry_cycles_without_setups + 1
+        ladder_result = clock.observe(bucket, healthy, cycle_setups, regime_name, filter_manager)
+        summary = funnel.summary()
+        summary.update(preview_checked=preview.total, preview_confirmed=preview.confirmed,
+                       bucket=bucket, healthy=healthy, api_errors=len(api_errors),
+                       level=active_filters["label"], regime=regime_name)
+        GLOBAL_LIVE_STATE["diagnostics"] = summary
+        print("SCAN_DIAG", json.dumps(dict(summary, symbols=funnel.outcome, candidates=funnel.details,
+              requests=[[*k,v] for k,v in api_errors.items()]), default=str))
         if ladder_result["changed"]:
             old = AdaptiveFilterManager.LADDER[ladder_result["old_level"]]["label"]
             new = AdaptiveFilterManager.LADDER[ladder_result["new_level"]]["label"]
@@ -2708,7 +2761,7 @@ def run_bot():
             GLOBAL_LIVE_STATE["free_margin"] = pool_end["pool_free_usdt"]
             GLOBAL_LIVE_STATE["regime"] = regime_name if 'regime_name' in locals() else "TREND"
             GLOBAL_LIVE_STATE["bias"] = _direction_bias if '_direction_bias' in locals() else "NEUTRAL"
-            GLOBAL_LIVE_STATE["filter_status"] = filter_manager.get_status()
+            GLOBAL_LIVE_STATE["filter_status"] = filter_status
             GLOBAL_LIVE_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             GLOBAL_LIVE_STATE["open_positions"] = [
                 {
@@ -2727,16 +2780,17 @@ def run_bot():
         print(
             f"[{datetime.now()}] 📊 Цикл завершено | scanned={cycle_scanned} setups={cycle_setups} "
             f"invalid={cycle_invalid_symbols} ratelimit={cycle_rate_limits} dry_cycles={dry_cycles_without_setups} "
-            f"{filter_manager.get_status()}"
+            f"{filter_status}"
         )
         print(
-            f"[{datetime.now()}] Статистика фільтрів: "
+            f"[{datetime.now()}] Довідково ADX/VOL/FVG (не рішення про вхід): "
             f"ADX fail={adx_fail}/{len(cycle_symbols)} | "
             f"VOL fail={vol_fail}/{len(cycle_symbols)} | "
             f"FVG fail={fvg_fail}/{len(cycle_symbols)} | "
-            f"Пройшли всі={passed_all}/{len(cycle_symbols)}"
+            f"Пройшли 3 метрики={passed_all}/{len(cycle_symbols)}"
         )
         record_cycle({
+            "diagnostics": summary,
             "scanned": cycle_scanned,
             "setups": cycle_setups,
             "invalid": cycle_invalid_symbols,
@@ -2746,18 +2800,15 @@ def run_bot():
             "vol_fail": vol_fail,
             "fvg_fail": fvg_fail,
             "passed_all": passed_all,
-            "filter_level": filter_manager.get_status(),
+            "filter_level": filter_status,
         })
         if time.time() - last_health_ping > 7200:
-            if diag_pair:
-                adx_line = f"ADX: {diag_block['adx']:.2f} {'❌ менше' if diag_block['adx'] < diag_block['adx_t'] else '✅ ок'} поріг {diag_block['adx_t']:.2f}"
-                vol_line = f"VOL: {diag_block['vol']:.2f} {'❌ менше' if diag_block['vol'] < diag_block['vol_t'] else '✅ ок'} поріг {diag_block['vol_t']:.2f}"
-                fvg_line = f"FVG: {diag_block['fvg']:.2f} {'❌ менше' if diag_block['fvg'] < diag_block['fvg_t'] else '✅ ок'} поріг {diag_block['fvg_t']:.2f}"
-            else:
-                adx_line = vol_line = fvg_line = "n/a"
+            reasons = ", ".join(f"{k}={v}" for k,v in summary["outcomes"].items())
+            near = ", ".join(f"{x['symbol']} {x['gate']} {x['actual']:.3f}/{x['threshold']:.3f}"
+                             for x in summary["near"]) or "—"
                 
             send_telegram_message(
-                f"🩺 <b>Heartbeat SKALPEL V17.0</b>\n"
+                f"🩺 <b>Heartbeat SKALPEL V18</b>\n"
                 f"🏦 Пул Бота ($30k): <b>${GLOBAL_LIVE_STATE.get('balance', 30000.0):,.2f}</b> (<b>{GLOBAL_LIVE_STATE.get('pool_net_pnl', 0.0):+,.2f}$ | {GLOBAL_LIVE_STATE.get('pool_roi_pct', 0.0):+.2f}%</b>)\n"
                 f"Скановано пар: <b>{cycle_scanned}</b> · Сетапів: <b>{cycle_setups}</b>\n"
                 f"RateLimit помилок: <b>{cycle_rate_limits}</b>\n"
@@ -2766,14 +2817,15 @@ def run_bot():
                 f"Пар з достатньо даних: <b>{pairs_with_enough_data}</b> / <b>{len(cycle_symbols)}</b>\n"
                 f"Пар з валідним ADX: <b>{pairs_with_valid_adx}</b> / <b>{len(cycle_symbols)}</b>\n"
                 f"Пар відфільтровано (ADX < поріг): <b>{pairs_filtered_by_adx}</b>\n"
-                f"Фільтри зараз → ADX: <b>{CONFIG.get('adx_thresh')}</b>, VOL: <b>{CONFIG.get('vol_multiplier_min', CONFIG.get('vol_mult'))}</b>, FVG: <b>{CONFIG.get('fvg_min_size')}</b>\n"
-                f"Остання пара з найближчим сетапом: <b>{diag_pair or 'n/a'}</b>\n"
-                f"├── {adx_line}\n├── {vol_line}\n└── {fvg_line}"
+                f"{filter_status}\n"
+                f"Intrabar → close: {preview.confirmed}/{preview.total}\n"
+                f"Результати: {reasons}\n"
+                f"Близькі до порога етапу: {near}"
             )
             print(f"[{datetime.now()}] {build_24h_report().replace('<b>', '').replace('</b>', '')}")
             last_health_ping = time.time()
 
-        if cycle_setups == 0 and dry_cycles_without_setups >= 4 and (time.time() - last_ai_signal_ping > 1800):
+        if healthy and cycle_setups == 0 and dry_cycles_without_setups >= 4 and (time.time() - last_ai_signal_ping > 1800):
             ai_signal = generate_ai_signal(exchange, cycle_symbols, TIMEFRAME)
             if ai_signal and ai_signal.get("direction") != "NONE":
                 send_telegram_message(
