@@ -7,10 +7,10 @@ class AdaptiveFilterManager:
     LADDER = [
         {"level": 1, "adx": 18, "vol": 0.85, "fvg": 0.08, "label": "STRICT_PRO"},
         {"level": 2, "adx": 16, "vol": 0.72, "fvg": 0.06, "label": "NORMAL_PRO"},
-        {"level": 3, "adx": 14, "vol": 0.65, "fvg": 0.05, "label": "BALANCED_PRO"},
+        {"level": 3, "adx": 14, "vol": 0.68, "fvg": 0.05, "label": "BALANCED_PRO"},
     ]
 
-    DRY_CYCLES_TO_FALLBACK = 36  # V16.1: 36 циклів по 25с = 15 хв (1 повна свічка M15 замість 5 хв!)
+    DRY_CYCLES_TO_FALLBACK = 1  # completed healthy M15 buckets
     SETUPS_TO_UPGRADE = 2
 
     def __init__(self):

@@ -39,8 +39,10 @@ def fetch_ohlcv(
     Returns:
         DataFrame з колонками: timestamp, open, high, low, close, volume
     """
+    if symbol.endswith(":USDT"):
+        exchange_id = "bybit"
     ensure_data_dir()
-    cp = cache_path(symbol, timeframe)
+    cp = cache_path(symbol, timeframe + "_" + exchange_id)
 
     # Спробуємо завантажити з кешу
     if os.path.exists(cp):
@@ -98,6 +100,7 @@ def fetch_ohlcv(
     df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
 
+    df = df[df.timestamp + pd.Timedelta(seconds=tf_seconds) <= pd.Timestamp.now(tz="UTC")]
     # Зберегти в кеш
     df.to_csv(cp, index=False)
     print(f"  ✅ Saved {len(df)} bars to {cp}")

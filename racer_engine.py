@@ -38,142 +38,68 @@ class RacerEngine:
         self.trades = []
         self.equity_curve = [equity]
         
-        in_pos = False
-        pos_dir = ""
-        pos_qty = 0.0
-        pos_entry = 0.0
-        pos_stop = 0.0
-        pos_tp1 = 0.0
-        pos_tp2 = 0.0
-        pos_risk = 0.0
-        pos_entry_bar = 0
-        pos_entry_time = None
-        pos_equity = equity
-        
-        qty_remaining = 1.0
-        
-        peak_equity = equity
+        # Signal born on close, earliest simulated fill at next open.
+        cost = (float(self.config.get("fee_bps", 0)) +
+                float(self.config.get("slippage_bps", 0))) / 10000
+        if not np.isfinite(cost) or cost < 0:
+            raise ValueError("Invalid execution cost")
+        pending = position = None
+        peak = equity
         for bar in bars:
-            peak_equity = max(peak_equity, equity)
-            dd_pct = (peak_equity - equity) / max(peak_equity, 1.0) * 100.0
-            if in_pos:
-                close_trade = False
-                exit_price = bar.c
-                exit_reason = ""
-                
-                if pos_dir == "Long":
-                    if bar.h >= pos_tp1 and qty_remaining > 0.6:
-                        # Close 50%
-                        pnl = (pos_tp1 - pos_entry) * pos_qty * 0.5
-                        equity += pnl
-                        qty_remaining -= 0.5
-                        pos_stop = max(pos_stop, pos_entry) # Breakeven
-                        
-                    if bar.h >= pos_tp2 and qty_remaining > 0:
-                        exit_price = pos_tp2
-                        exit_reason = "TP2"
-                        close_trade = True
-                        
-                    if bar.l <= pos_stop and not close_trade:
-                        exit_price = pos_stop
-                        exit_reason = "SL"
-                        close_trade = True
-                        
-                    if close_trade and qty_remaining > 0:
-                        equity += (exit_price - pos_entry) * pos_qty * qty_remaining
-                        
-                elif pos_dir == "Short":
-                    if bar.l <= pos_tp1 and qty_remaining > 0.6:
-                        pnl = (pos_entry - pos_tp1) * pos_qty * 0.5
-                        equity += pnl
-                        qty_remaining -= 0.5
-                        pos_stop = min(pos_stop, pos_entry)
-                        
-                    if bar.l <= pos_tp2 and qty_remaining > 0:
-                        exit_price = pos_tp2
-                        exit_reason = "TP2"
-                        close_trade = True
-                        
-                    if bar.h >= pos_stop and not close_trade:
-                        exit_price = pos_stop
-                        exit_reason = "SL"
-                        close_trade = True
-                        
-                    if close_trade and qty_remaining > 0:
-                        equity += (pos_entry - exit_price) * pos_qty * qty_remaining
-                        
-                if close_trade:
-                    total_pnl = equity - pos_equity
-                    t = Trade(
-                        symbol=symbol,
-                        entry_bar=pos_entry_bar,
-                        entry_time=pos_entry_time,
-                        exit_bar=bar.i,
-                        exit_time=bar.timestamp,
-                        direction=pos_dir,
-                        entry_price=pos_entry,
-                        stop_price=pos_stop,
-                        tp1=pos_tp1,
-                        tp2=pos_tp2,
-                        risk=pos_risk,
-                        qty_total=pos_qty,
-                        exit_price=exit_price,
-                        pnl_cash=total_pnl,
-                        pnl_pct=total_pnl / pos_equity * 100,
-                        exit_reason=exit_reason,
-                        bars_held=bar.i - pos_entry_bar,
-                        equity_at_entry=pos_equity
-                    )
+            if pending is not None:
+                side = pending.dir
+                entry = float(bar.o)
+                risk = side * (entry - pending.sl)
+                if risk > 0 and side * (pending.tp1 - entry) > 0:
+                    qty = equity * risk_pct * .01 / risk
+                    position = Trade(symbol=symbol, entry_bar=bar.i, entry_time=bar.timestamp,
+                                     direction="Long" if side == 1 else "Short",
+                                     entry_price=entry, stop_price=pending.sl,
+                                     tp1=pending.tp1, tp2=pending.tp2, risk=risk,
+                                     qty_total=qty, equity_at_entry=equity)
+                    remaining = 1.
+                    equity -= entry * qty * cost
+                pending = None
+
+            if position is not None:
+                t = position
+                adverse, favorable = (bar.l, bar.h) if side == 1 else (bar.h, bar.l)
+                # Unknown intrabar path: assume adverse fill first, including gaps.
+                reason = None
+                if side * (adverse - t.stop_price) <= 0:
+                    price = min(bar.o, t.stop_price) if side == 1 else max(bar.o, t.stop_price)
+                    reason = "SL"
+                else:
+                    if remaining == 1. and side * (favorable - t.tp1) >= 0:
+                        equity += .5 * qty * (side * (t.tp1 - entry) - t.tp1 * cost)
+                        remaining = .5
+                        t.stop_price = entry
+                    if remaining == .5 and side * (adverse - entry) <= 0:
+                        price, reason = entry, "BE"
+                    elif side * (favorable - t.tp2) >= 0:
+                        price, reason = t.tp2, "TP2"
+                if reason is None and bar is bars[-1]:
+                    price, reason = bar.c, "END"
+                if reason:
+                    equity += remaining * qty * (side * (price - entry) - price * cost)
+                    t.exit_bar, t.exit_time = bar.i, bar.timestamp
+                    t.exit_price, t.exit_reason = price, reason
+                    t.pnl_cash = equity - t.equity_at_entry
+                    t.pnl_pct = t.pnl_cash / t.equity_at_entry * 100
+                    t.bars_held = bar.i - t.entry_bar
                     self.trades.append(t)
-                    in_pos = False
-                    qty_remaining = 1.0
-                    
+                    position = None
             self.equity_curve.append(equity)
-            
-            # Entry logic (Limit orders simulated by checking if low <= entry for long, high >= entry for short)
-            # FIXED: risk guard зупиняє нові входи після критичного DD.
-            if not in_pos and dd_pct >= max_dd_stop:
-                self.equity_curve.append(equity)
-                continue
-            if not in_pos and bar.setup.valid:
-                setup = bar.setup
-                
-                # Check if price hits limit entry in this bar or next bars
-                if setup.dir == 1 and bar.l <= setup.entry:
-                    in_pos = True
-                    pos_dir = "Long"
-                    pos_entry = setup.entry
-                    pos_stop = setup.sl
-                    pos_tp1 = setup.tp1
-                    pos_tp2 = setup.tp2
-                    pos_risk = pos_entry - pos_stop
-                    pos_qty = (equity * risk_pct * 0.01) / max(pos_risk, 1e-10)
-                    pos_entry_bar = bar.i
-                    pos_entry_time = bar.timestamp
-                    pos_equity = equity
-                    qty_remaining = 1.0
-                    setup.valid = False # Triggered
-                    
-                elif setup.dir == -1 and bar.h >= setup.entry:
-                    in_pos = True
-                    pos_dir = "Short"
-                    pos_entry = setup.entry
-                    pos_stop = setup.sl
-                    pos_tp1 = setup.tp1
-                    pos_tp2 = setup.tp2
-                    pos_risk = pos_stop - pos_entry
-                    pos_qty = (equity * risk_pct * 0.01) / max(pos_risk, 1e-10)
-                    pos_entry_bar = bar.i
-                    pos_entry_time = bar.timestamp
-                    pos_equity = equity
-                    qty_remaining = 1.0
-                    setup.valid = False
-                    
+            peak = max(peak, equity)
+            if (position is None and equity > 0 and (peak-equity)*100/peak < max_dd_stop
+                    and bar.setup.valid and bar.setup.born_bar == bar.i):
+                pending = bar.setup
+
         return self._calc_stats(equity)
         
     def _calc_stats(self, final_equity):
         if not self.trades:
-            return {"total_trades": 0, "net_pnl": 0}
+            return {"total_trades": 0, "net_pnl": 0, "net_pnl_pct": 0, "max_drawdown_pct": 0, "final_equity": final_equity}
             
         wins = [t for t in self.trades if t.pnl_cash > 0]
         losses = [t for t in self.trades if t.pnl_cash <= 0]
@@ -197,5 +123,6 @@ class RacerEngine:
             "net_pnl": round(final_equity - self.equity_curve[0], 2),
             "net_pnl_pct": round((final_equity - self.equity_curve[0]) / self.equity_curve[0] * 100, 2),
             "max_dd_pct": round(max_dd, 2),
+            "max_drawdown_pct": round(max_dd, 2),
             "final_equity": round(final_equity, 2),
         }

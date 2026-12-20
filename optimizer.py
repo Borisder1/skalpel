@@ -12,6 +12,7 @@ import numpy as np
 
 from engine import SMCEngine, StrategyParams
 from racer_engine import RacerEngine
+from racer_core import analyze_racer
 
 
 # ===========================================================================
@@ -32,17 +33,12 @@ FAST_GRID = {
 }
 
 RACER_GRID = {
-    "sl_atr_mult": [1.0, 1.5, 2.0],
-    "fib_level": [0.5, 0.618, 0.786],
-    "tp1_rr": [1.0, 1.5],
-    "tp2_rr": [2.5, 3.0]
+    "adx_min": [14, 16, 18],
+    "fvg_min_size": [.05, .06, .08],
+    "tp1_rr": [2.6, 3.0],
+    "tp2_rr": [4.2, 4.8],
 }
-
-RACER_FAST_GRID = {
-    "sl_atr_mult": [1.5, 2.0],
-    "fib_level": [0.5, 0.618],
-    "tp1_rr": [1.5]
-}
+RACER_FAST_GRID = {"adx_min": [16, 18], "fvg_min_size": [.06, .08]}
 
 
 def grid_combinations(grid: Dict[str, list]) -> List[Dict[str, Any]]:
@@ -72,7 +68,8 @@ def run_single(
         for k, v in param_override.items():
             config[k] = v
         engine = RacerEngine(config)
-        stats = engine.run(states, symbol)
+        df, htf = states
+        stats = engine.run(analyze_racer(df, htf, config), symbol)
     else:
         p = deepcopy(base_params) if base_params else StrategyParams()
         for k, v in param_override.items():
@@ -152,7 +149,7 @@ def optimize(
 
     if df.empty:
         print("⚠️  All runs produced < 5 trades — loosen filters")
-        return pd.DataFrame(results)
+        return df
 
     df = df.sort_values(sort_by, ascending=False).reset_index(drop=True)
 
@@ -185,6 +182,10 @@ def walk_forward(
     """
     Walk-forward тест: ділить дані на n_splits частин і тестує послідовно.
     """
+    if strategy_name == "racer":
+        data, htf, holdout = states
+        config = {**(base_params or {}), **best_params}
+        states = analyze_racer(data, htf, config)[holdout:]
     chunk = len(states) // n_splits
     results = []
 

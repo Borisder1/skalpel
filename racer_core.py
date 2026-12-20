@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-import copy
+from strategy_diagnostics import matrix, required_volume
 import dataclasses
 from dataclasses import dataclass
 from smc_core import analyze as analyze_smc
@@ -71,8 +71,8 @@ def calc_key_zones(df: pd.DataFrame, htf_df: pd.DataFrame, live_price: float, at
     - Liquidity State (СНЯТА / ОЖИДАНИЕ)
     """
     atr_safe = max(float(atr_val or 0.0), live_price * 0.005, 1e-8)
-    h4 = htf_df["high"].values if len(htf_df) > 0 else df["high"].values
-    l4 = htf_df["low"].values if len(htf_df) > 0 else df["low"].values
+    h4 = htf_df["high"].values[:-1] if len(htf_df)>1 else df["high"].values[:-1]
+    l4 = htf_df["low"].values[:-1] if len(htf_df)>1 else df["low"].values[:-1]
     c4 = htf_df["close"].values if len(htf_df) > 0 else df["close"].values
     c15 = df["close"].values
     v15 = df["volume"].values
@@ -128,22 +128,7 @@ def calc_key_zones(df: pd.DataFrame, htf_df: pd.DataFrame, live_price: float, at
         pd_zone = "EQUILIBRIUM"
 
     # 4. Multi-Timeframe Structure Matrix на ЗАКРИТИХ свічках (D1, 4H, 1H, M30, M15 — чесний тренд без спайк-ілюзій)
-    c15_cl = float(c15[-2]) if len(c15) >= 2 else live_price
-    c4_cl = float(c4[-2]) if len(c4) >= 2 else live_price
-    d1_ema = float(np.mean(c4[-31:-1])) if len(c4) >= 8 else c4_cl
-    h4_ema = float(np.mean(c4[-13:-1])) if len(c4) >= 5 else c4_cl
-    h1_ema = float(np.mean(c15[-49:-1])) if len(c15) >= 22 else c15_cl
-    m30_ema = float(np.mean(c15[-25:-1])) if len(c15) >= 14 else c15_cl
-    m15_fast = float(np.mean(c15[-6:-1])) if len(c15) >= 6 else c15_cl
-    m15_slow = float(np.mean(c15[-15:-1])) if len(c15) >= 15 else c15_cl
-
-    mtf_matrix = {
-        "D1": "BULLISH" if c4_cl >= d1_ema else "BEARISH",
-        "H4": "BULLISH" if c4_cl >= h4_ema else "BEARISH",
-        "H1": "BULLISH" if c15_cl >= h1_ema else "BEARISH",
-        "M30": "BULLISH" if c15_cl >= m30_ema else "BEARISH",
-        "M15": "BULLISH" if (c15_cl >= m15_slow and m15_fast >= m15_slow * 0.9995) else "BEARISH",
-    }
+    mtf_matrix = matrix(df, htf_df)
     bull_count = sum(1 for v in mtf_matrix.values() if v == "BULLISH")
     bear_count = sum(1 for v in mtf_matrix.values() if v == "BEARISH")
 
@@ -206,7 +191,7 @@ def calc_dmi(df: pd.DataFrame, period: int = 14):
     prev_high = np.roll(high, 1)
     prev_low = np.roll(low, 1)
     prev_close = np.roll(close, 1)
-
+    prev_high[0], prev_low[0], prev_close[0] = high[0], low[0], close[0]
     tr = np.maximum(high - low, np.maximum(np.abs(high - prev_close), np.abs(low - prev_close)))
     plus_dm = np.where((high - prev_high > prev_low - low) & (high - prev_high > 0), high - prev_high, 0)
     minus_dm = np.where((prev_low - low > high - prev_high) & (prev_low - low > 0), prev_low - low, 0)
@@ -272,6 +257,8 @@ class RacerBar:
     is_htf_bearish: bool
     setup: Setup
     raw_fvg_size_atr: float = 0.0
+    bull_size: float = 0.0
+    bear_size: float = 0.0
     bull_fvg: bool = False
     bear_fvg: bool = False
     is_impulse_bull: bool = False
@@ -301,7 +288,7 @@ def gap_retest(high, low, close, i, direction):
     return False
 
 
-def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
+def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict, *, trace=None, omit=None):
     n = len(df)
     o, h, l, c, v = df["open"].values, df["high"].values, df["low"].values, df["close"].values, df["volume"].values
     ts = df["timestamp"].values
@@ -450,6 +437,10 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
         bar.raw_fvg_size_atr = bar.fvg_size_atr
         window_fvg = max([bar.raw_fvg_size_atr] + [bars[k].raw_fvg_size_atr for k in range(max(0, i - 8), i)])
         bar.fvg_size_atr = window_fvg
+        bar.bull_size = max([bar.raw_fvg_size_atr if bull_fvg else 0.] +
+                            [x.raw_fvg_size_atr for x in bars[-8:] if x.bull_fvg])
+        bar.bear_size = max([bar.raw_fvg_size_atr if bear_fvg else 0.] +
+                            [x.raw_fvg_size_atr for x in bars[-8:] if x.bear_fvg])
 
         # Справжня перевірка ДОТИКУ ціни до зони Order Block / FVG (усуває баг "Fake Retest", коли свічка висіла в повітрі!)
         ob_untraded = bool(smc and smc.ob.valid and smc.ob.born_index not in traded_ob_born_indices and smc.ob.born_index < i)
@@ -477,7 +468,6 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
 
         # Анти-клімакс фільтр: не купувати на виснажених свічках після 1.8 ATR без ретесту
         two_bar_move = abs(c[i] - o[max(0, i - 1)])
-        not_overextended = two_bar_move <= atr[i] * 1.85
 
         # Dealing Range на попередніх 48 ЗАКРИТИХ свічках (не купувати в глибокому Premium >64% і не шортити в Discount <36%)
         dr_slice_h = h[max(0, i - 48) : i] if i >= 5 else h[: i + 1]
@@ -485,25 +475,51 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
         dr_high = float(np.max(dr_slice_h))
         dr_low = float(np.min(dr_slice_l))
         dr_pct = ((c[i] - dr_low) / max(dr_high - dr_low, atr[i])) * 100.0
-        long_dr_ok = dr_pct <= 64.0
-        short_dr_ok = dr_pct >= 36.0
 
         # Для миттєвого входу по імпульсу вимагаємо свіже зняття ліквідності (Sweep) або свіжий CHoCH/BOS з PinBar/Engulf,
         # а для ретесту достатньо підтвердженого відскоку від зони OB/FVG (навіть на спокійнішому об'ємі 0.75 * vol_min)
-        vol_gate_ok = (rel_vol >= vol_min) or ((is_bull_retest or is_bear_retest) and rel_vol >= vol_min * 0.78)
-
-        if vol_gate_ok and not_overextended and not bar.is_sideways:
-            # LONG SETUP (1: Pin-Bar/Zone Retest, 2: Sweep Reversal, 3: Clean Non-Extended Displacement)
-            can_impulse_long = is_impulse_bull and (recent_sweep_bull or choch_bull or bos_bull)
-            bull_struct_ok = recent_bos_bull or recent_sweep_bull or (is_bull_retest and bool(smc and smc.structure.trend == 1))
-            if (
-                bar.is_htf_bullish
-                and bull_struct_ok
-                and (recent_bull_fvg or ob_bull)
-                and (is_bull_retest or can_impulse_long)
-                and long_dr_ok
-                and bar.fvg_size_atr >= fvg_min_size
-            ):
+        retest_min = required_volume('RETEST', vol_min)
+        # HTF is mutually exclusive. Evaluate every independent gate for that side.
+        if trace is not None and i == n - 2:
+            trace.outcome[trace.symbol] = "HTF_NEUTRAL"
+        if bar.is_htf_bullish or bar.is_htf_bearish:
+            long = bar.is_htf_bullish
+            retest = is_bull_retest if long else is_bear_retest
+            sweep = recent_sweep_bull if long else recent_sweep_bear
+            recent = recent_bos_bull if long else recent_bos_bear
+            trend = 1 if long else -1
+            structure = recent or sweep or (retest and smc and smc.structure.trend == trend)
+            zone = (recent_bull_fvg or ob_bull) if long else (recent_bear_fvg or ob_bear)
+            impulse = (is_impulse_bull and (sweep or choch_bull or bos_bull) if long
+                       else is_impulse_bear and (sweep or choch_bear or bos_bear))
+            structural = structure and zone and (retest or impulse)
+            if trace is not None and i == n - 2:
+                trace.stages["htf"] += 1
+                if structural:
+                    trace.stages["pattern"] += 1
+                else:
+                    trace.outcome[trace.symbol] = ("STRUCTURE" if not structure else
+                                                   "ZONE" if not zone else "TRIGGER")
+            if not structural or not np.isfinite(adx[i]) or not atr[i] > 0:
+                bar.setup = dataclasses.replace(current_setup)
+                bars.append(bar)
+                continue
+            floor = retest_min if retest else vol_min
+            checks = {
+                "EXTENSION": (-two_bar_move / atr[i], -1.85, .1),
+                "ADX": (adx[i], adaptive_adx_thresh, 2.),
+                "VOL": (rel_vol, floor, floor * .10),
+                "RANGE": (-dr_pct, -64., 5.) if long else (dr_pct, 36., 5.),
+                "FVG": (bar.bull_size if long else bar.bear_size, fvg_min_size, .02),
+            }
+            if trace is not None and i == n - 2:
+                passed = trace.check(trace.symbol, "LONG" if long else "SHORT", checks)
+                if passed:
+                    trace.outcome[trace.symbol] = "STRUCTURAL_SL"
+            else:
+                passed = all(x >= threshold for key, (x, threshold, _) in checks.items()
+                             if key != omit)
+            if passed and long:
                 swing_low = float(np.min(l[max(0, i - 5) : i + 1]))
                 if recent_sweep_bull and not np.isnan(last_sweep_low):
                     swing_low = min(swing_low, float(last_sweep_low))
@@ -546,14 +562,7 @@ def analyze_racer(df: pd.DataFrame, htf_df: pd.DataFrame, config: dict):
                     current_setup = Setup(True, 1, entry_price, sl_price, tp1_price, tp2_price, i, s_type, float(anchor_low))
 
             # SHORT SETUP (1: Pin-Bar/Zone Retest, 2: Sweep Reversal, 3: Clean Non-Extended Displacement)
-            elif (
-                bar.is_htf_bearish
-                and (recent_bos_bear or recent_sweep_bear or (is_bear_retest and bool(smc and smc.structure.trend == -1)))
-                and (recent_bear_fvg or ob_bear)
-                and (is_bear_retest or (is_impulse_bear and (recent_sweep_bear or choch_bear or bos_bear)))
-                and short_dr_ok
-                and bar.fvg_size_atr >= fvg_min_size
-            ):
+            elif passed:
                 swing_high = float(np.max(h[max(0, i - 5) : i + 1]))
                 if recent_sweep_bear and not np.isnan(last_sweep_high):
                     swing_high = max(swing_high, float(last_sweep_high))

@@ -173,12 +173,16 @@ def check_market_regime(exchange, force_refresh: bool = False) -> dict:
     # Повертаємо кеш, якщо ще не пройшов TTL
     now = time.time()
     if not force_refresh and _regime_cache["result"] is not None:
-        if (now - _regime_cache["timestamp"]) < _regime_cache["ttl"]:
+        if now - _regime_cache["timestamp"] < _regime_cache["ttl"] and now // 900 == _regime_cache["timestamp"] // 900:
             return _regime_cache["result"]
 
     try:
         # Завантажуємо BTC/USDT 15m, 100 свічок
-        ohlcv = exchange.fetch_ohlcv(REGIME_BAROMETER_SYMBOL, "15m", limit=100)
+        ohlcv = exchange.fetch_ohlcv(REGIME_BAROMETER_SYMBOL, "15m", limit=101)
+        cutoff = int(now // 900) * 900000
+        ohlcv = [row for row in (ohlcv or []) if row[0] < cutoff]
+        if ohlcv and ohlcv[-1][0] != cutoff - 900000:
+            ohlcv = []
         if not ohlcv or len(ohlcv) < 50:
             result = {
                 "regime": "UNKNOWN",

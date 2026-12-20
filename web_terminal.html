@@ -487,6 +487,7 @@
             <div class="kpi-lbl">🟢 Відкриті Позиції / Фільтр</div>
             <div class="kpi-val" id="kpi-open-cnt">0 / 4</div>
             <div style="font-size:11px;color:var(--muted);margin-top:3px" id="kpi-filter-lvl">STRICT_PRO</div>
+            <div id="scan-diagnostics" style="font-size:11px;overflow-wrap:anywhere;white-space:normal"></div>
           </div>
         </div>
 
@@ -1267,6 +1268,13 @@
 
         const openTrades = data.open_trades || [];
         document.getElementById("kpi-open-cnt").textContent = `${openTrades.length} / 4`;
+        const diag = live.diagnostics;
+        document.getElementById("scan-diagnostics").textContent = diag ?
+          [new Date(diag.bucket).toISOString().slice(11,16) + " UTC",
+           "M15 " + (diag.stages.evaluated || 0) + "/" + diag.stages.selected,
+           "Сетапи " + (diag.stages.setups || 0),
+           ...Object.entries(diag.outcomes).sort((a,b) => b[1]-a[1]).slice(0,3).map(([k,v]) => k+" "+v)
+          ].join(" · ") : "";
         document.getElementById("kpi-filter-lvl").textContent = live.filter_status || "STRICT_PRO";
 
         // Macro Events from Backend (/api/state -> macro_events & macro_window)

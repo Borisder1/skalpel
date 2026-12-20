@@ -23,7 +23,7 @@ def fetch_klines_rest(symbol: str, timeframe: str = "15m", limit: int = 20):
     return ohlcv
 
 
-def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80):
+def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80, errors=None):
     market_id = _to_market_id(symbol)
     interval = _TF_MAP.get(timeframe, "15")
     url = "https://api.bybit.com/v5/market/kline"
@@ -41,9 +41,15 @@ def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80):
                             for row in reversed(raw_list)
                         ]
                         return symbol, timeframe, ohlcv
-        except Exception:
-            if attempt >= 1:
-                return symbol, timeframe, None
+            reason = f"HTTP_{r.status_code}" if r.status_code != 200 else f"BYBIT_{data.get('retCode')}_EMPTY"
+        except Exception as exc:
+            reason = type(exc).__name__
+        if errors is not None:
+            errors[(symbol, timeframe, attempt)] = reason
+        if attempt == 0:
+            time.sleep(.2)
+        if attempt >= 1:
+            return symbol, timeframe, None
     return symbol, timeframe, None
 
 
@@ -126,7 +132,7 @@ def scan_all_market_radar(all_symbols: list, cycle_index: int = 0, target_count:
     return selected[:target_count]
 
 
-def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None):
+def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, errors=None):
     """
     Надлегкий паралельний завантажувач свічок напряму через публічний REST Bybit V5.
     Не використовує внутрішні кеші CCXT (0 МБ витоків пам'яті, стабільна робота в 512MB RAM).
@@ -140,14 +146,15 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None):
         for tf, limit in timeframes_and_limits:
             capped_limit = min(int(limit), 500)
             for sym in symbols:
-                tasks.append(pool.submit(_fetch_kline_direct, sym, tf, capped_limit))
+                tasks.append(pool.submit(_fetch_kline_direct, sym, tf, capped_limit, errors))
         for fut in concurrent.futures.as_completed(tasks):
             try:
                 sym, tf, ohlcv = fut.result()
                 if ohlcv:
                     results[tf][sym] = ohlcv
-            except Exception:
-                pass
+            except Exception as exc:
+                if errors is not None:
+                    errors[('worker', str(tasks.index(fut)), 0)] = type(exc).__name__
     return results
 
 
