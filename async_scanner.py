@@ -1,4 +1,5 @@
 import math
+from market_transport import PACER, CACHE, load, Counter
 import time
 import concurrent.futures
 import requests
@@ -23,14 +24,23 @@ def fetch_klines_rest(symbol: str, timeframe: str = "15m", limit: int = 20):
     return ohlcv
 
 
-def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80, errors=None):
+def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80, errors=None, *, deadline=None, attempt=0, timings=None):
     market_id = _to_market_id(symbol)
     interval = _TF_MAP.get(timeframe, "15")
     url = "https://api.bybit.com/v5/market/kline"
     params = {"category": "linear", "symbol": market_id, "interval": interval, "limit": max(5, min(int(limit), 500))}
-    for attempt in range(2):
+    # Position management uses its own immediate path, never waits in scanner queue.
+    for attempt in (range(2) if deadline is None else (attempt,)):
+        if deadline is not None and not PACER.acquire(deadline):
+            errors[symbol, timeframe, attempt] = 'DEFERRED'
+            return symbol, timeframe, None
         try:
-            r = _SESSION.get(url, params=params, timeout=6)
+            start = time.monotonic()
+            try:
+                r = _SESSION.get(url, params=params, timeout=6)
+            finally:
+                if timings is not None:
+                    timings.append(round((time.monotonic()-start)*1000))
             if r.status_code == 200:
                 data = r.json()
                 if data.get("retCode") == 0:
@@ -42,10 +52,14 @@ def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80, errors=Non
                         ]
                         return symbol, timeframe, ohlcv
             reason = f"HTTP_{r.status_code}" if r.status_code != 200 else f"BYBIT_{data.get('retCode')}_EMPTY"
+            if r.status_code in (403,429) or (r.status_code == 200 and data.get('retCode') == 10006):
+                PACER.backoff(r, attempt)
         except Exception as exc:
             reason = type(exc).__name__
         if errors is not None:
             errors[(symbol, timeframe, attempt)] = reason
+        if deadline is not None or reason in ('HTTP_403','HTTP_429','BYBIT_10006_EMPTY'):
+            return symbol, timeframe, None
         if attempt == 0:
             time.sleep(.2)
         if attempt >= 1:
@@ -67,15 +81,22 @@ def scan_all_market_radar(all_symbols: list, cycle_index: int = 0, target_count:
     now = time.time()
     if now - _RADAR_CACHE["ts"] > 18.0 or not _RADAR_CACHE["tickers"]:
         try:
+            if not PACER.acquire(time.monotonic()+2):
+                raise TimeoutError("Radar cooldown")
             r = _SESSION.get("https://api.bybit.com/v5/market/tickers", params={"category": "linear"}, timeout=5)
             if r.status_code == 200:
-                lst = r.json().get("result", {}).get("list", [])
+                body = r.json()
+                if body.get('retCode') == 10006:
+                    PACER.backoff(r, 0)
+                lst = body.get("result", {}).get("list", [])
                 _RADAR_CACHE["tickers"] = {item.get("symbol", ""): item for item in lst if item.get("symbol")}
-                _RADAR_CACHE["ts"] = now
+                _RADAR_CACHE["ts"] = time.time()
+            elif r.status_code in (403,429):
+                PACER.backoff(r, 0)
         except Exception:
             pass
 
-    t_map = _RADAR_CACHE["tickers"]
+    t_map = _RADAR_CACHE["tickers"] if now-_RADAR_CACHE["ts"] < 45 else {}
     if not t_map:
         # Fallback: чесна ротація по всьому списку all_symbols
         step = max(1, target_count // 2)
@@ -132,29 +153,38 @@ def scan_all_market_radar(all_symbols: list, cycle_index: int = 0, target_count:
     return selected[:target_count]
 
 
-def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, errors=None):
-    """
-    Надлегкий паралельний завантажувач свічок напряму через публічний REST Bybit V5.
-    Не використовує внутрішні кеші CCXT (0 МБ витоків пам'яті, стабільна робота в 512MB RAM).
-    """
+def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, errors=None, stats=None):
     results = {tf: {} for tf, _ in timeframes_and_limits}
-    if not symbols:
-        return results
-
-    tasks = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        for tf, limit in timeframes_and_limits:
-            capped_limit = min(int(limit), 500)
-            for sym in symbols:
-                tasks.append(pool.submit(_fetch_kline_direct, sym, tf, capped_limit, errors))
+    errors = {} if errors is None else errors
+    counts = Counter()
+    latency = []
+    from functools import partial
+    timings = []
+    fetch = partial(_fetch_kline_direct, timings=timings)
+    deadline = time.monotonic()+40
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        tasks = {pool.submit(load, sym, tf, min(int(limit), 500), fetch,
+                             errors, deadline): (sym, tf)
+                 for sym in symbols for tf, limit in timeframes_and_limits}
         for fut in concurrent.futures.as_completed(tasks):
+            sym, tf = tasks[fut]
             try:
-                sym, tf, ohlcv = fut.result()
-                if ohlcv:
-                    results[tf][sym] = ohlcv
+                rows, mode, elapsed = fut.result()
+                counts[mode] += 1
+                if mode != 'hit':
+                    latency.append(elapsed)
+                if rows:
+                    results[tf][sym] = rows
             except Exception as exc:
-                if errors is not None:
-                    errors[('worker', str(tasks.index(fut)), 0)] = type(exc).__name__
+                errors[sym, tf, -1] = type(exc).__name__
+    if not errors:
+        PACER.recover()
+    if stats is not None:
+        stats.update(counts)
+        stats.update(cache_keys=len(CACHE.rows), interval_ms=round(PACER.interval*1000),
+                     task_p95_ms=sorted(latency)[math.ceil(.95*len(latency))-1] if latency else 0,
+                     http_p95_ms=sorted(timings)[math.ceil(.95*len(timings))-1] if timings else 0,
+                     requests=len(timings))
     return results
 
 
@@ -170,6 +200,8 @@ def fetch_derivatives_snapshot(symbol: str) -> dict:
         except Exception:
             pass
     try:
+        if not PACER.acquire(time.monotonic()+1):
+            raise TimeoutError("Ticker cooldown")
         r = _SESSION.get(
             "https://api.bybit.com/v5/market/tickers",
             params={"category": "linear", "symbol": market_id},

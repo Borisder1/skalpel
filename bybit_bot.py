@@ -1,4 +1,5 @@
 import os
+from market_transport import Alert, Reference, eligible
 from strategy_diagnostics import Preview, CandleClock, Funnel, policy, quality, required_volume, M15, H4
 import time
 import threading
@@ -1574,13 +1575,15 @@ def run_bot():
     filter_manager = AdaptiveFilterManager()
     clock = CandleClock()
     preview = Preview()
+    api_alert = Alert()
+    reference = Reference()
     day_marker = None
     last_daily_report_day = None
 
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V18 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V18.1 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -1924,11 +1927,13 @@ def run_bot():
 
         # V15 CRITICAL UPGRADE: Двоступеневий Радар по ВСІХ 380+ крипто-парах Bybit (замість старого зрізу [:35])!
         try:
-            from async_scanner import scan_all_market_radar, get_market_data_parallel
+            from async_scanner import scan_all_market_radar, get_market_data_parallel, _RADAR_CACHE
             cycle_symbols = scan_all_market_radar(all_symbols, cycle_index=cycle_index, target_count=max_symbols)
         except Exception:
             cycle_symbols = select_symbols_for_scan(exchange, all_symbols, CONFIG, cycle_index)
 
+        ref = reference.sample(_RADAR_CACHE["tickers"].get("BTCUSDT", {}).get("lastPrice"),
+                               _RADAR_CACHE["ts"])
         global last_setup_bars
         for sym in cycle_symbols:
             if sym not in last_setup_bars:
@@ -1937,8 +1942,9 @@ def run_bot():
         print(f"[{datetime.now()}] 📡 Радар просканував усі {symbols_count} пар → завантажуємо OHLCV для {len(cycle_symbols)} найгарячіших...")
         try:
             api_errors = {}
+            transport = {}
             parallel_data = get_market_data_parallel(cycle_symbols, [(TIMEFRAME, 500), ("4h", 110)],
-                                                     exchange=exchange, errors=api_errors)
+                                                     exchange=exchange, errors=api_errors, stats=transport)
             now_ms = int(time.time()*1000)
             bucket = now_ms // M15 * M15
             funnel = Funnel(cycle_symbols)
@@ -2187,11 +2193,11 @@ def run_bot():
                         max_long_rng = 72.0 if (adx_v >= 25.0 and vol_v >= 1.25) else 64.0
                         min_short_rng = 28.0 if (adx_v >= 25.0 and vol_v >= 1.25) else 36.0
                         if direction == "LONG" and (range_pct > max_long_rng or mtf_bull < 3 or rev_sig == "BEARISH_CHOCH"):
-                            print(f"[{datetime.now()}] 🧭 Пропускаємо {symbol} LONG (Зона Premium/MTF): Зона={pd_zone} ({range_pct:.0f}%>{max_long_rng:.0f}%), MTF Bull={mtf_bull}/5, Rev={rev_sig}")
+                            print(f"[{datetime.now()}] 🧭 Пропускаємо {symbol} LONG (Зона Premium/MTF): Зона={pd_zone} ({range_pct:.1f}%, max={max_long_rng:.0f}%), votes={key_zones.get('mtf_matrix')}, MTF Bull={mtf_bull}/5, Rev={rev_sig}")
                             funnel.outcome[symbol] = "RANGE_MTF_REV"
                             continue
                         if direction == "SHORT" and (range_pct < min_short_rng or mtf_bear < 3 or rev_sig == "BULLISH_CHOCH"):
-                            print(f"[{datetime.now()}] 🧭 Пропускаємо {symbol} SHORT (Зона Discount/MTF): Зона={pd_zone} ({range_pct:.0f}%<{min_short_rng:.0f}%), MTF Bear={mtf_bear}/5, Rev={rev_sig}")
+                            print(f"[{datetime.now()}] 🧭 Пропускаємо {symbol} SHORT (Зона Discount/MTF): Зона={pd_zone} ({range_pct:.1f}%, min={min_short_rng:.0f}%), votes={key_zones.get('mtf_matrix')}, MTF Bear={mtf_bear}/5, Rev={rev_sig}")
                             funnel.outcome[symbol] = "RANGE_MTF_REV"
                             continue
 
@@ -2723,13 +2729,20 @@ def run_bot():
 
 
 
-        healthy = (bool(cycle_symbols) and cycle_scanned == len(cycle_symbols)
-                   and regime_name != "UNKNOWN" and not {"ERROR", "ROLLOVER", "INVALID_METRIC", "INVALID_ATR"}.intersection(funnel.outcome.values()))
+        healthy = eligible(len(cycle_symbols), cycle_scanned, btc_ok and "BTC/USDT:USDT" in data_4h
+                           and quality(data_4h.get("BTC/USDT:USDT"), H4, now_ms) is None,
+                           regime_name, funnel.outcome.values())
+        if api_alert.due(not healthy or cycle_rate_limits > 0):
+            send_telegram_message(f"⚠️ SKALPEL V18.1 · 3 проблемні цикли поспіль. "
+                                  f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
+                                  f"ліміти {cycle_rate_limits}, режим {regime_name}")
+        print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,
+                                          evaluated=cycle_scanned, healthy=healthy)))
         if healthy:
             dry_cycles_without_setups = 0 if cycle_setups else dry_cycles_without_setups + 1
         ladder_result = clock.observe(bucket, healthy, cycle_setups, regime_name, filter_manager)
         summary = funnel.summary()
-        summary.update(preview_checked=preview.total, preview_confirmed=preview.confirmed,
+        summary.update(transport=transport, reference=ref, preview_checked=preview.total, preview_confirmed=preview.confirmed,
                        bucket=bucket, healthy=healthy, api_errors=len(api_errors),
                        level=active_filters["label"], regime=regime_name)
         GLOBAL_LIVE_STATE["diagnostics"] = summary
