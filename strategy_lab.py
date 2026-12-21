@@ -43,12 +43,17 @@ def realistic_rr(rows, side, entry, stop, atr, wall=None, touches=0):
     threshold = sorted(turns)[int(.8*len(turns))]
     liquid = [sign*(p-entry) for p,v in zip(prices,turns)
               if v > threshold and sign*(p-entry) > 0]
+    structural = min(limits.values())
     if liquid:
         limits['volume_level'] = max(0.,min(liquid)-.1*atr)
     distance = min(limits.values())
-    target = entry + sign*distance
-    net = (distance-COST*(entry+target))/(risk+COST*(entry+stop))
-    return dict(net_room_r=round(net, 4), binding=min(limits, key=limits.get),
+    def net(d):
+        target = entry + sign*d
+        return round((d-COST*(entry+target))/(risk+COST*(entry+stop)),4)
+
+    return dict(net_room_r=net(distance), structural_room_r=net(structural),
+                volume_drag_r=round(net(structural)-net(distance),4),
+                binding=min(limits, key=limits.get),
                 volatility_atr=round(room/atr, 4), touches=int(touches))
 
 
@@ -182,7 +187,14 @@ def report(conn, ledger=None):
         trials = json.loads(raw)
         base = trials['1.65']['net_r']
         groups['gate/'+gate+'/'+side].append(base)
-        groups['room/'+('>=1.65' if json.loads(context)['net_room_r'] >= 1.65 else '<1.65')].append(base)
+        ctx = json.loads(context)
+        groups['room/'+('>=1.65' if ctx['net_room_r'] >= 1.65 else '<1.65')].append(base)
+        if 'structural_room_r' in ctx:
+            for label, field in [('with_volume','net_room_r'),('no_volume','structural_room_r')]:
+                value = ctx[field]
+                tier = 'negative' if value < 0 else 'below_trigger' if value < 1.65 else 'above_trigger'
+                groups['paired_room/'+label+'/'+tier].append(base)
+            groups['binding/'+ctx['binding']].append(base)
         if score is not None:
             groups['shadow/'+side+'/'+band(score)].append(base)
         flagged = any(t['ambiguous'] for t in trials.values())
