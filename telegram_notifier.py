@@ -3,6 +3,7 @@ import logging
 import re
 from datetime import datetime
 import requests
+from fill_metrics import geometry
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -78,20 +79,26 @@ def _copy_keyboard(symbol: str, entry, sl, tp1, tp2, tp3=None) -> dict:
     ]}
 
 
-def _levels_block(direction, entry, sl, tp1, tp2, tp3=None, be_trigger=None) -> str:
-    risk_abs = max(abs(float(entry) - float(sl)), 1e-10)
-    rr1 = abs(float(tp1) - float(entry)) / risk_abs
-    rr2 = abs(float(tp2) - float(entry)) / risk_abs
-    be_p = float(be_trigger) if be_trigger else (
-        (float(entry) + risk_abs * 1.35) if _is_long(direction) else (float(entry) - risk_abs * 1.35)
-    )
+def _levels_block(direction, entry, sl, tp1, tp2, trigger_rr=1.65) -> str:
+    long = _is_long(direction)
     lines = [
-        f"📍 <b>ВХІД (Market)</b>     <code>{format_price(entry)}</code>",
-        f"🛡 <b>STOP [-1R | -$100]</b> <code>{format_price(sl)}</code>  <i>({_pct(entry, sl)})</i>",
-        f"🔒 <b>Б/У [+1.35R | 0%]</b>  <code>{format_price(be_p)}</code>  <i>(стоп у +$22)</i>",
-        f"🎯 <b>TP 1 [1:{rr1:.1f} | +${rr1*100:.0f}]</b> <code>{format_price(tp1)}</code>  <i>({_pct(entry, tp1)} · 60%)</i>",
-        f"🏁 <b>TP 2 [1:{rr2:.1f} | +${rr2*100:.0f}]</b> <code>{format_price(tp2)}</code>  <i>({_pct(entry, tp2)} · 40%)</i>",
+        f"📍 Вхід <code>{format_price(entry)}</code>",
+        f"🛡 Стоп <code>{format_price(sl)}</code>  <i>({_pct(entry, sl)})</i>",
     ]
+    try:
+        unit, rr1, rr2 = geometry("LONG" if long else "SHORT", entry, sl, tp1, tp2)
+        trigger = float(trigger_rr)
+        first = float(entry) + (1 if long else -1) * unit * trigger
+        if not 0 < trigger < 2.30 < rr1 < rr2:
+            lines.append("⚠️ Перевір порядок рівнів після зміни ціни входу")
+        lines.extend([
+            f"🔒 Перший вихід {trigger:g}R · 30% <code>{format_price(first)}</code>",
+            f"🎯 TP1 {rr1:.2f}R · 40% <code>{format_price(tp1)}</code>",
+            f"🏁 TP2 {rr2:.2f}R · 30% <code>{format_price(tp2)}</code>",
+            "<i>План від початкового обсягу. R за ціною до витрат.</i>",
+        ])
+    except (ValueError, TypeError, ArithmeticError):
+        lines.append("⚠️ Неможливо розрахувати R. Перевір рівні позиції.")
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
@@ -153,17 +160,13 @@ def format_tabular_signal(signal: dict, compact_for_photo: bool = False) -> str:
     direction = signal.get("direction", "LONG")
     entry, sl = signal.get("entry", 0), signal.get("sl", 0)
     tp1, tp2 = signal.get("tp1", 0), signal.get("tp2", 0)
-    be_trig = signal.get("be_trigger")
     conf = float(signal.get("quant_score", signal.get("ai_confidence", 0)) or 0) * 100
     regime = signal.get("tp_regime", "💎 МОДЕЛЬ 1:3 → 1:5")
     forecast = signal.get("forecast_ua", "")
     rat = signal.get("ai_rationale", "")
-    rr1 = float(signal.get("tp1_rr", 3.0))
-    rr2 = float(signal.get("tp2_rr", signal.get("rr", 4.8)))
-
-    text = _header(direction, sym, "⚡ SKALPEL V16  ·  ШКАЛА 1:3 → 1:5")
-    text += f"🧠 AI: <b>{conf:.0f}%</b>  ·  📐 Шкала: <b>1:{rr1:.1f} → 1:{rr2:.1f}</b>  ·  💵 Ризик <b>$100</b> → Ціль <b>+${rr1*100:.0f}..+${rr2*100:.0f}</b>\n\n"
-    text += _levels_block(direction, entry, sl, tp1, tp2, be_trigger=be_trig) + "\n"
+    text = _header(direction, sym, "⚡ SKALPEL · ПЛАН ВХОДУ")
+    text += f"🧠 Бал стратегії <b>{conf:.2f}/100</b>\n"
+    text += _levels_block(direction, entry, sl, tp1, tp2, signal.get("be_trigger_rr", 1.65)) + "\n"
     text += _zones_block(signal)
     if forecast:
         text += f"🔮 <b>Прогноз руху:</b> <i>{_esc(forecast)}</i>\n"
@@ -181,16 +184,14 @@ def format_tabular_order_opened(pos: dict, compact_for_photo: bool = False) -> s
     entry, sl = pos.get("entry_price", 0), pos.get("sl", 0)
     tp1 = pos.get("tp1", pos.get("tp", 0))
     tp2 = pos.get("tp2", pos.get("tp", 0))
-    be_trig = pos.get("be_trigger")
     conf = float(pos.get("quant_score", 0) or 0) * 100
-    rr1 = float(pos.get("tp1_rr", 3.0))
-    rr2 = float(pos.get("tp2_rr", 4.8))
     forecast = pos.get("forecast_ua", "")
-
-    text = _header(direction, sym, "🛒 BYBIT DEMO  ·  ОРДЕР 1:3 → 1:5")
+    text = _header(direction, sym, "🛒 BYBIT DEMO · ВИКОНАНИЙ ВХІД")
     if conf > 0:
-        text += f"🧠 AI: <b>{conf:.0f}%</b>  ·  📐 Шкала: <b>1:{rr1:.1f} → 1:{rr2:.1f}</b>  ·  💵 Ризик <b>~$100</b> → Ціль <b>+${rr1*100:.0f}..+${rr2*100:.0f}</b>\n\n"
-    text += _levels_block(direction, entry, sl, tp1, tp2, be_trigger=be_trig) + "\n"
+        text += f"🧠 Бал стратегії <b>{conf:.2f}/100</b>\n"
+    if pos.get("risk_usd") is not None:
+        text += f"Розрахунковий ризик <b>{float(pos['risk_usd']):.2f} USDT</b>\n"
+    text += _levels_block(direction, entry, sl, tp1, tp2, pos.get("be_trigger_rr", 1.65)) + "\n"
     text += _zones_block(pos)
     if forecast:
         text += f"🔮 <b>Прогноз руху:</b> <i>{_esc(forecast)}</i>\n"
@@ -241,7 +242,7 @@ def format_tabular_virtual_opened(pos: dict) -> str:
         f"🛡 Стоп   <code>{format_price(pos.get('sl', 0))}</code>\n"
         f"🏁 Тейк   <code>{format_price(pos.get('tp2', 0))}</code>"
         "</blockquote>\n"
-        f"🧠 Оцінка: <b>{conf:.0f}%</b>  ·  🧭 {_esc(pos.get('tp_regime', '🎯 СТАНДАРТ'))}\n"
+        f"🧠 Бал стратегії <b>{conf:.2f}/100</b>  ·  🧭 {_esc(pos.get('tp_regime', '🎯 СТАНДАРТ'))}\n"
     )
     return text
 

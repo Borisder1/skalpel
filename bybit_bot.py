@@ -1015,6 +1015,8 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
         if (now_ts - last_order_times.get(symbol, 0.0)) < MIN_ORDER_INTERVAL_SEC:
             return None
         # Path A Reboot: Market Order для гарантованого виконання на DEMO
+        if isinstance(factors, dict):
+            factors = dict(factors, _entry_quote=entry)
         order = execution.submit(exchange, symbol, side, float(qty_str), {
             "kind": "entry", "direction": direction, "sl": float(sl), "tp1": float(tp1),
             "tp2": float(tp2), "fib": config.get("fib_level", .5),
@@ -1878,6 +1880,9 @@ def run_bot():
                                 "qty": qty_for_tg,
                                 "sl": sig["sl"],
                                 "tp": sig["tp2"],
+                                "tp1": sig["tp1"], "tp2": sig["tp2"],
+                                "risk_usd": order.get("_risk"), "quant_score": sig.get("quant_score"),
+                                "be_trigger_rr": CONFIG.get("be_trigger_rr", 1.65),
                             })
                             record_event("order_opened", {"symbol": symbol, "direction": direction, "source": "confirmed"})
                         elif order is None:
@@ -2305,7 +2310,7 @@ def run_bot():
                         direction_str = "LONG 🟢" if setup.dir == 1 else "SHORT 🔴"
 
                         risk_abs = abs(setup.entry - setup.sl)
-                        be_trig_rr = float(CONFIG.get("be_trigger_rr", 1.35))
+                        be_trig_rr = float(CONFIG.get("be_trigger_rr", 1.65))
                         be_trig_p = (setup.entry + risk_abs * be_trig_rr) if direction == "LONG" else (setup.entry - risk_abs * be_trig_rr)
                         tp3_rr = max(float(tp2_rr), 5.00 if adx_v >= 25.0 else 4.80)
                         tp3_p = (setup.entry + risk_abs * tp3_rr) if direction == "LONG" else (setup.entry - risk_abs * tp3_rr)
@@ -2384,6 +2389,10 @@ def run_bot():
                         if rs_alpha_bonus > 0:
                             rationale += " | ⚡ Лідирує над BTC (RS Alpha)"
                         factors_snapshot = quant_res["factors"]
+                        factors_snapshot.update(_planned_entry=float(setup.entry), _planned_sl=float(setup.sl),
+                                                _rs_bonus=rs_alpha_bonus,
+                                                _atr=float(atr_v), _adx=float(adx_v), _rel_vol=float(vol_v),
+                                                _btc_return=float(btc_4bar_ret), _pre_vision_score=conf)
                         auto_thresh = float(CONFIG.get("auto_execute_confidence_threshold", 0.75))
                         if time.time() < _refl_thresh_bump.get("until", 0.0):
                             auto_thresh += float(_refl_thresh_bump.get("val", 0.0))
