@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 
 import db_logger as db
+from fill_metrics import fill_metrics
 
 
 def migrate(conn):
@@ -98,6 +99,9 @@ def resolve(ex, symbol):
             risk = qty * (abs(price - data["sl"]) + price * .0011)
             db.log_trade(symbol=symbol, entry=price, order_id=order["id"], initial_qty=qty,
                          initial_risk=risk, opened_ms=int(order["timestamp"]), conn=c, **data)
+    if kind == "entry":
+        log_event("entry", symbol, data["direction"], int(order["timestamp"]), filled=qty, average=price,
+                  **fill_metrics(data, price))
     return order
 
 
@@ -220,3 +224,15 @@ def match_closed(t, records, closed_qty):
     if not math.isfinite(pnl) or not math.isfinite(price):
         return None
     return pnl, price, sorted(matches)
+
+
+def log_event(event, symbol, direction, opened_ms, **metrics):
+    """Post-commit telemetry only. Never log the full exchange response."""
+    try:
+        fields = {k: float(v) for k, v in metrics.items() if k in {"filled", "average", "pnl_usdt",
+                  "fill_tp1_r", "fill_tp2_r", "plan_tp1_r", "plan_tp2_r", "adverse_bps", "quote_to_fill_bps"}}
+        print("BYBIT_DEMO_EVENT", json.dumps(dict(event=event, symbol=symbol, direction=direction,
+              opened_ms=opened_ms, **fields), allow_nan=False))
+    except Exception:
+        # A logging failure must never trigger order resubmission.
+        pass

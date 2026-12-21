@@ -1,5 +1,5 @@
 import os
-from market_transport import Alert, Reference, eligible
+from market_transport import Alert, Reference, eligible, next_scan_delay
 from strategy_diagnostics import Preview, CandleClock, Funnel, policy, quality, required_volume, M15, H4
 import time
 import threading
@@ -54,6 +54,7 @@ def serialized_entry(fn):
 
 
 import db_logger as db
+import strategy_lab
 import math
 from db_logger import init_db, log_trade, update_trade_status, get_open_trades, get_trade_by_order_id, update_breakeven_status, is_blacklisted, blacklist_symbol, get_symbol_loss_count, cleanup_expired_blacklist, get_active_blacklist
 from ai_signal_agent import generate_ai_signal
@@ -1015,6 +1016,8 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
         if (now_ts - last_order_times.get(symbol, 0.0)) < MIN_ORDER_INTERVAL_SEC:
             return None
         # Path A Reboot: Market Order для гарантованого виконання на DEMO
+        if isinstance(factors, dict):
+            factors = dict(factors, _entry_quote=entry)
         order = execution.submit(exchange, symbol, side, float(qty_str), {
             "kind": "entry", "direction": direction, "sl": float(sl), "tp1": float(tp1),
             "tp2": float(tp2), "fib": config.get("fib_level", .5),
@@ -1376,6 +1379,7 @@ def _finish(t, pnl, price, ids, config, positions):
     if virtual:
         return
     symbol, direction = t["symbol"], t["direction"]
+    execution.log_event("closed", symbol, direction, t["opened_ms"], pnl_usdt=pnl)
     record_trade(symbol, direction, t["entry_price"], price, pnl)
     if pnl < 0:
         _daily_loss_counter["count"] += 1
@@ -1462,10 +1466,12 @@ def _sync_real(exchange, t, positions, config):
     with db.get_db_conn() as conn:
         conn.execute("UPDATE trades SET status='PENDING_RECONCILIATION' WHERE id=?", (t["id"],))
     t["status"] = "PENDING_RECONCILIATION"
-    result = execution.match_closed(t, fetch_closed_pnl_bybit(exchange, symbol) or [], t["initial_qty"])
+    records = fetch_closed_pnl_bybit(exchange, symbol) or []
+    result = execution.match_closed(t, records, t["initial_qty"])
     if not result:
         return False
     _finish(t, *result, config, positions)
+    strategy_lab.queue_demo(_data_dir, t, records, result[2])
     return True
 
 
@@ -1571,6 +1577,7 @@ def run_bot():
     
     # Завантажуємо повний список доступних символів один раз
     all_symbols = get_all_usdt_symbols(exchange)
+    lab = strategy_lab.Lab(_data_dir, db.DB_PATH)
     cycle_index = 0
     filter_manager = AdaptiveFilterManager()
     clock = CandleClock()
@@ -1877,6 +1884,9 @@ def run_bot():
                                 "qty": qty_for_tg,
                                 "sl": sig["sl"],
                                 "tp": sig["tp2"],
+                                "tp1": sig["tp1"], "tp2": sig["tp2"],
+                                "risk_usd": order.get("_risk"), "quant_score": sig.get("quant_score"),
+                                "be_trigger_rr": CONFIG.get("be_trigger_rr", 1.65),
                             })
                             record_event("order_opened", {"symbol": symbol, "direction": direction, "source": "confirmed"})
                         elif order is None:
@@ -1943,10 +1953,12 @@ def run_bot():
         try:
             api_errors = {}
             transport = {}
+            batch_start_ms = int(time.time()*1000)
             parallel_data = get_market_data_parallel(cycle_symbols, [(TIMEFRAME, 500), ("4h", 110)],
                                                      exchange=exchange, errors=api_errors, stats=transport)
             now_ms = int(time.time()*1000)
             bucket = now_ms // M15 * M15
+            seeds = {}
             funnel = Funnel(cycle_symbols)
             cycle_rate_limits += sum(v in ("HTTP_429", "BYBIT_10006_EMPTY") for v in api_errors.values())
             data_15m = parallel_data.get(TIMEFRAME, {})
@@ -2100,6 +2112,9 @@ def run_bot():
                         if atr_v <= 0 or not math.isfinite(atr_v):
                             funnel.outcome[symbol] = "INVALID_ATR"
                             continue
+                        seeds[symbol] = dict(side=setup_dir, birth=str(birth_bar.timestamp),
+                                             stop=last_state.setup.sl, atr=atr_v,
+                                             pattern=str(last_state.setup.setup_type), regime=regime_name)
                         if not funnel.check(symbol, setup_dir, {
                                 "ADX": (adx_v, adx_t, 2.), "VOL": (vol_v, vol_t, vol_t*.1),
                                 "FVG": (fvg_v, fvg_t, .02)}):
@@ -2170,6 +2185,8 @@ def run_bot():
                         rsi_now = float(key_zones.get("rsi", 50.0))
                         dist_res = float(key_zones.get("dist_to_res_atr", 5.0))
                         dist_sup = float(key_zones.get("dist_to_sup_atr", 5.0))
+                        seeds[symbol].update(wall=(dist_res if direction == "LONG" else dist_sup)*max(atr_v,live_price*.005,1e-8),
+                                             touches=key_zones.get("res_touches" if direction == "LONG" else "sup_touches", 0))
                         pd_zone = str(key_zones.get("pd_zone", "EQUILIBRIUM"))
                         range_pct = float(key_zones.get("range_pct", 50.0))
                         mtf_bull = int(key_zones.get("mtf_bull_count", 3))
@@ -2214,6 +2231,7 @@ def run_bot():
                             sl_dist = float(np.clip(raw_struct, min_sl_floor, max_sl_ceil))
                             setup.entry = live_price
                             setup.sl = live_price - sl_dist
+                            seeds[symbol]["stop"] = setup.sl
                             wall_room_r = (dist_res * atr_v) / max(sl_dist, 1e-10)
                             if wall_room_r < 2.2 and int(key_zones.get("res_touches", 1)) >= 2 and adx_v < 26.0:
                                 print(f"[{datetime.now()}] 📐 Мало простору до 4H Опору ({wall_room_r:.1f}R < 2.2R для моделі 1:3): пропускаємо {symbol} LONG")
@@ -2228,6 +2246,7 @@ def run_bot():
                             sl_dist = float(np.clip(raw_struct, min_sl_floor, max_sl_ceil))
                             setup.entry = live_price
                             setup.sl = live_price + sl_dist
+                            seeds[symbol]["stop"] = setup.sl
                             wall_room_r = (dist_sup * atr_v) / max(sl_dist, 1e-10)
                             if wall_room_r < 2.2 and int(key_zones.get("sup_touches", 1)) >= 2 and adx_v < 26.0:
                                 print(f"[{datetime.now()}] 📐 Мало простору до 4H Підтримки ({wall_room_r:.1f}R < 2.2R для моделі 1:3): пропускаємо {symbol} SHORT")
@@ -2303,7 +2322,7 @@ def run_bot():
                         direction_str = "LONG 🟢" if setup.dir == 1 else "SHORT 🔴"
 
                         risk_abs = abs(setup.entry - setup.sl)
-                        be_trig_rr = float(CONFIG.get("be_trigger_rr", 1.35))
+                        be_trig_rr = float(CONFIG.get("be_trigger_rr", 1.65))
                         be_trig_p = (setup.entry + risk_abs * be_trig_rr) if direction == "LONG" else (setup.entry - risk_abs * be_trig_rr)
                         tp3_rr = max(float(tp2_rr), 5.00 if adx_v >= 25.0 else 4.80)
                         tp3_p = (setup.entry + risk_abs * tp3_rr) if direction == "LONG" else (setup.entry - risk_abs * tp3_rr)
@@ -2378,10 +2397,15 @@ def run_bot():
                         )
                         
                         conf = min(0.96, float(quant_res["score"]) + rs_alpha_bonus)
+                        seeds[symbol]["score"] = conf
                         rationale = quant_res["rationale"]
                         if rs_alpha_bonus > 0:
                             rationale += " | ⚡ Лідирує над BTC (RS Alpha)"
                         factors_snapshot = quant_res["factors"]
+                        factors_snapshot.update(_planned_entry=float(setup.entry), _planned_sl=float(setup.sl),
+                                                _rs_bonus=rs_alpha_bonus,
+                                                _atr=float(atr_v), _adx=float(adx_v), _rel_vol=float(vol_v),
+                                                _btc_return=float(btc_4bar_ret), _pre_vision_score=conf)
                         auto_thresh = float(CONFIG.get("auto_execute_confidence_threshold", 0.75))
                         if time.time() < _refl_thresh_bump.get("until", 0.0):
                             auto_thresh += float(_refl_thresh_bump.get("val", 0.0))
@@ -2552,6 +2576,7 @@ def run_bot():
                             except Exception:
                                 forecast_ua = ""
 
+                        seeds[symbol]["score"] = conf
                         signal_payload["quant_score"] = conf
                         signal_payload["factors_snapshot"] = factors_snapshot
                         signal_payload["ai_confidence"] = conf
@@ -2729,6 +2754,8 @@ def run_bot():
 
 
 
+        lab.observe(data_15m, seeds, funnel.outcome, int(time.time()*1000),
+                    CONFIG.get("tp1_rr", 3.), CONFIG.get("tp2_rr", 4.8))
         healthy = eligible(len(cycle_symbols), cycle_scanned, btc_ok and "BTC/USDT:USDT" in data_4h
                            and quality(data_4h.get("BTC/USDT:USDT"), H4, now_ms) is None,
                            regime_name, funnel.outcome.values())
@@ -2895,7 +2922,12 @@ def run_bot():
         demo_monitor.report("scanner", {"cycle":cycle_index, "phase":"completed",
                                         "pairs":cycle_scanned, "setups":cycle_setups})
         scan_sleep = max(15, int(CONFIG.get("scan_interval_sec", 25)))
-        time.sleep(scan_sleep)
+        delay = next_scan_delay(scan_sleep, batch_start_ms, int(time.time()*1000), api_errors)
+        if delay < scan_sleep and not cycle_rate_limits:
+            print("M15_RESCAN", delay)
+            time.sleep(delay)
+        else:
+            time.sleep(scan_sleep)
 
 if __name__ == "__main__":
     run_bot()

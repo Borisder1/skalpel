@@ -14,6 +14,7 @@ class Pacer:
         self.lock = threading.Lock()
         self.next = self.pause = 0.
         self.interval = .20
+        self.recover_after = 0.
 
     def acquire(self, deadline):
         while True:
@@ -42,12 +43,16 @@ class Pacer:
         if response.status_code == 403:
             delay = max(600, delay)
         with self.lock:
+            self.recover_after = time.monotonic() + 300
             self.interval = min(.5, self.interval + .025)
             self.pause = max(self.pause, time.monotonic()+delay)
 
     def recover(self):
         with self.lock:
-            self.interval = max(.20, self.interval-.025)
+            now = time.monotonic()
+            if now >= max(self.pause, self.recover_after):
+                self.interval = max(.20, self.interval-.025)
+                self.recover_after = now + 60
 
 
 PACER = Pacer()
@@ -156,3 +161,10 @@ class Reference:
             return {'btc_perp_delta_bps': round((price/base-1)*10000,2)}
         except Exception as exc:
             return type(exc).__name__
+
+
+def next_scan_delay(normal, started_ms, finished_ms, errors):
+    """Retry through the normal guarded loop only after a crossed M15 boundary."""
+    if finished_ms // M15 != started_ms // M15 and not (set(errors.values()) - {'STALE'}):
+        return min(normal, 3)
+    return normal
