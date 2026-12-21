@@ -1,5 +1,5 @@
 import os
-from market_transport import Alert, Reference, eligible
+from market_transport import Alert, Reference, eligible, next_scan_delay
 from strategy_diagnostics import Preview, CandleClock, Funnel, policy, quality, required_volume, M15, H4
 import time
 import threading
@@ -1376,6 +1376,7 @@ def _finish(t, pnl, price, ids, config, positions):
     if virtual:
         return
     symbol, direction = t["symbol"], t["direction"]
+    execution.log_event("closed", symbol, direction, t["opened_ms"], pnl_usdt=pnl)
     record_trade(symbol, direction, t["entry_price"], price, pnl)
     if pnl < 0:
         _daily_loss_counter["count"] += 1
@@ -1943,6 +1944,7 @@ def run_bot():
         try:
             api_errors = {}
             transport = {}
+            batch_start_ms = int(time.time()*1000)
             parallel_data = get_market_data_parallel(cycle_symbols, [(TIMEFRAME, 500), ("4h", 110)],
                                                      exchange=exchange, errors=api_errors, stats=transport)
             now_ms = int(time.time()*1000)
@@ -2895,7 +2897,12 @@ def run_bot():
         demo_monitor.report("scanner", {"cycle":cycle_index, "phase":"completed",
                                         "pairs":cycle_scanned, "setups":cycle_setups})
         scan_sleep = max(15, int(CONFIG.get("scan_interval_sec", 25)))
-        time.sleep(scan_sleep)
+        delay = next_scan_delay(scan_sleep, batch_start_ms, int(time.time()*1000), api_errors)
+        if delay < scan_sleep and not cycle_rate_limits:
+            print("M15_RESCAN", delay)
+            time.sleep(delay)
+        else:
+            time.sleep(scan_sleep)
 
 if __name__ == "__main__":
     run_bot()
