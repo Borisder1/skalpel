@@ -76,6 +76,8 @@ class Research(TestCase):
             groups = report(con,ledger)['groups']
             self.assertEqual(groups['demo/LONG/90+']['mean_r'],-1)
             self.assertEqual(groups['shadow/LONG/90+']['n'],1)
+            self.assertEqual(groups['paired_room/with_volume/below_trigger']['n'],1)
+            self.assertEqual(groups['paired_room/no_volume/below_trigger']['n'],1)
             self.assertEqual(db.execute('SELECT count(*) FROM trades').fetchone()[0],2)
             con.close()
 
@@ -113,3 +115,14 @@ class Research(TestCase):
         bars[-1][2] = 100.25
         bars[-1][5] = 500
         self.assertEqual(realistic_rr(bars,'LONG',100,99,1)['binding'],'volume_level')
+
+    def test_paired_room_both_sides(self):
+        for side, stop in [('SHORT',101),('LONG',99)]:
+            bars = candles(192)
+            bars[-1][2:4] = [100.05,99.95]
+            original = realistic_rr(bars,side,100,stop,1)
+            bars[-1][5] = 100
+            paired = realistic_rr(bars,side,100,stop,1)
+            self.assertLess(paired['net_room_r'],0)
+            self.assertGreater(paired['volume_drag_r'],0)
+            self.assertEqual(paired['structural_room_r'],original['net_room_r'])
