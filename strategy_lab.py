@@ -253,7 +253,7 @@ class Lab:
                     entry = float(rows[-1][4])
                     ctx = realistic_rr(rows[:-1],side,entry,stop,seed['atr'],
                                        seed.get('wall'),seed.get('touches',0))
-                    ctx.update(entry=entry, pattern=seed['pattern'], regime=seed['regime'],
+                    ctx.update(entry=entry, features=seed.get('features'), pattern=seed['pattern'], regime=seed['regime'],
                                tp1=float(tp1), tp2=float(tp2), atr=seed['atr'])
                     db.execute("""INSERT OR IGNORE INTO samples
                         (symbol,birth,side,gate,start,stop,score,context) VALUES (?,?,?,?,?,?,?,?)""",

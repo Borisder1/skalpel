@@ -55,6 +55,8 @@ def serialized_entry(fn):
 
 import db_logger as db
 import strategy_lab
+import minute_lab
+import forex_lab
 import math
 from db_logger import init_db, log_trade, update_trade_status, get_open_trades, get_trade_by_order_id, update_breakeven_status, is_blacklisted, blacklist_symbol, get_symbol_loss_count, cleanup_expired_blacklist, get_active_blacklist
 from ai_signal_agent import generate_ai_signal
@@ -687,6 +689,8 @@ def get_all_usdt_symbols(exchange, max_symbols=None):
             if market.get('active'):
                 base = market.get('base', '')
                 m_info = market.get('info') or {}
+                if forex_lab.is_fx(symbol, m_info):
+                    continue
                 sub_t = str(m_info.get('subType') or m_info.get('contractType') or '').lower()
                 # Відсікаємо Pre-IPO та акційні деривативи на рівні метаданих Bybit
                 if 'stock' in sub_t or 'equity' in sub_t or 'pre' in sub_t:
@@ -718,7 +722,7 @@ def get_all_usdt_symbols(exchange, max_symbols=None):
 
     # V13 MEMORY DIET: Видаляємо з пам'яті CCXT 3800+ зайвих спотових/опціонних ринків та важкі сирі поля info (~120MB економії RAM!)
     try:
-        keep_set = set(symbols)
+        keep_set = set(symbols) | {k for k,m in exchange.markets.items() if forex_lab.is_fx(k,m.get("info") or {})}
         for k in list(exchange.markets.keys()):
             if k not in keep_set:
                 m_obj = exchange.markets.pop(k, None)
@@ -869,6 +873,8 @@ def _get_recent_equity_shield_multiplier() -> float:
 def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pct,
                        leverage=3.0, max_position_notional_pct=30.0, max_trade_risk_usd=96.0,
                        tp3=None, *, config, factors, score):
+    if forex_lab.is_fx(symbol, {}):
+        return None
     if (config.get("dry_run") is not False or config.get("use_demo") is not True
             or not 3 <= datetime.now(timezone.utc).hour < 18):
         return None
@@ -1578,6 +1584,7 @@ def run_bot():
     # Завантажуємо повний список доступних символів один раз
     all_symbols = get_all_usdt_symbols(exchange)
     lab = strategy_lab.Lab(_data_dir, db.DB_PATH)
+    minute_lab.start_worker(lab, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, lambda: forex_lab.run(_data_dir))
     cycle_index = 0
     filter_manager = AdaptiveFilterManager()
     clock = CandleClock()
@@ -1585,12 +1592,11 @@ def run_bot():
     api_alert = Alert()
     reference = Reference()
     day_marker = None
-    last_daily_report_day = None
 
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V18.3 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V19 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -1771,21 +1777,6 @@ def run_bot():
         except Exception as e_refl:
             print(f"[{datetime.now()}] ⚠️ Помилка виклику Reflection Agent: {e_refl}")
 
-        # Щоденний звіт о 23:59 UTC
-        now_utc = datetime.now(timezone.utc)
-        if now_utc.hour == 23 and now_utc.minute >= 59:
-            if last_daily_report_day != now_utc.date():
-                summary = get_summary()
-                requests.post(
-                    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-                    json={
-                        "chat_id": TELEGRAM_CHAT_ID,
-                        "text": f"🌙 *Підсумок дня*\n{summary}",
-                        "parse_mode": "Markdown",
-                    },
-                    timeout=10,
-                )
-                last_daily_report_day = now_utc.date()
         def process_pending_confirmations():
             """Швидка обробка pending сигналів без очікування завершення всього циклу сканування."""
             if not (require_confirmation and TELEGRAM_BOT_TOKEN):
@@ -2151,6 +2142,7 @@ def run_bot():
                             continue
 
                         # V15 Exhaustion Cap + Relative Strength Alpha Filter відносно BTC:
+                        rel_strength = 0.0
                         rs_alpha_bonus = 0.0
                         if len(df) < 82:
                             funnel.outcome[symbol] = "SHORT_20H_HISTORY"
@@ -2193,6 +2185,9 @@ def run_bot():
                         mtf_bear = int(key_zones.get("mtf_bear_count", 3))
                         rev_sig = str(key_zones.get("reversal_signal", "NONE"))
 
+                        seeds[symbol]["features"] = dict(adx=adx_v,volume=vol_v,rsi=rsi_now,
+                            rs=rel_strength if direction=="LONG" else -rel_strength,
+                            votes=mtf_bull if direction=="LONG" else mtf_bear,zone=range_pct)
                         # 1. Захист від входу "в стіну" 4H рівня або на перекупленості/перепроданості
                         if not all(math.isfinite(x) for x in (rsi_now, dist_res, dist_sup, range_pct)):
                             funnel.outcome[symbol] = "INVALID_METRIC"
@@ -2754,13 +2749,15 @@ def run_bot():
 
 
 
+        minute_lab.record_health(lab.path,len(cycle_symbols),cycle_scanned,cycle_rate_limits,
+                                 transport.get("requests",0))
         lab.observe(data_15m, seeds, funnel.outcome, int(time.time()*1000),
                     CONFIG.get("tp1_rr", 3.), CONFIG.get("tp2_rr", 4.8))
         healthy = eligible(len(cycle_symbols), cycle_scanned, btc_ok and "BTC/USDT:USDT" in data_4h
                            and quality(data_4h.get("BTC/USDT:USDT"), H4, now_ms) is None,
                            regime_name, funnel.outcome.values())
         if api_alert.due(not healthy or cycle_rate_limits > 0):
-            send_telegram_message(f"⚠️ SKALPEL V18.3 · 3 проблемні цикли поспіль. "
+            send_telegram_message(f"⚠️ SKALPEL V19 · 3 проблемні цикли поспіль. "
                                   f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
                                   f"ліміти {cycle_rate_limits}, режим {regime_name}")
         print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,
