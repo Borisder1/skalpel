@@ -130,6 +130,7 @@ class Pro(TestCase):
     @patch("market_sources.labor_events",lambda:[])
     @patch("market_sources.secondary",lambda now:[])
     @patch("fx_signals._calendar_file",None)
+    @patch("fx_signals._ff_retry",0)
     @patch("fx_signals._cache",(0,None))
     @patch("fx_signals.requests.get")
     def test_calendar_restart(self,get):

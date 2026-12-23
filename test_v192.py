@@ -80,6 +80,7 @@ class Markets(TestCase):
         self.assertTrue(result['in_danger_zone'])
         self.assertEqual(result['next_event']['title'],'Payroll')
 
+    @patch('fx_signals._ff_retry',0)
     @patch('fx_signals._cache',(0,None))
     @patch('fx_signals._calendar_file',None)
     @patch('market_sources.secondary')
@@ -112,3 +113,17 @@ class Markets(TestCase):
                 config=dict(dry_run=False,use_demo=True),factors={},score=.88))
             check.assert_called_once()
             ex.create_order.assert_not_called()
+
+    def test_tiny_stop_budget_both_directions(self):
+        for sign in (-1,1):
+            entry=.005135500012908341
+            stop=entry-sign*.000000349990964161
+            bars=[[0,entry,entry+.000003,entry-.000003,entry]]
+            trial=lab.path(bars,sign,entry,stop,1.65,{},3,4.8)
+            self.assertLess(trial['r'],-22)
+            self.assertAlmostEqual(trial['budget_r'],-1)
+            self.assertGreater(trial['cost_to_stop'],21)
+
+    def test_gap_not_clipped(self):
+        bars=[[0,100,100,100,100],[60000,97,97,96,96]]
+        self.assertLess(lab.path(bars,1,100,99,1.65,{},3,4.8)['budget_r'],-2)
