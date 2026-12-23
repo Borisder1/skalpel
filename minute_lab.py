@@ -101,7 +101,12 @@ def path(rows, sign, entry, stop, trigger, rates, tp1, tp2, limit_fill=False):
         if i == len(rows)-1:
             gross += remain*end
             cost += remain*COST*c/unit
+    # Fixed loss budget includes costs of entry and an exit at the original stop.
+    # Gaps and funding still affect realized PnL. Never clip a loss.
+    stop_cost = COST*(entry+stop)/unit
     return dict(r=round(gross-cost-funding,5), ambiguous=uncertain,
+                budget_r=round((gross-cost-funding)/(1+stop_cost),6),
+                cost_to_stop=round(stop_cost,5),
                 mfe=round(mfe,4),mae=round(mae,4), funding=round(funding,6),minutes=i+1)
 
 
@@ -339,7 +344,9 @@ def daily(db,ledger,end):
     check=research.audit(db,stats,evaluate)
     for k,item in check['groups'].items():
         if k.startswith('entry/'):
-            lines.append(f"M1 {k[6:]} · входи {item['fills']}/{item['n']} · Δ {item['delta']:+.3f}R")
+            delta=item['budget_delta']
+            if delta is not None:
+                lines.append(f"M1 {k[6:]} · входи {item['fills']}/{item['n']} · Δ з витратами в ризику {delta:+.3f}R (n={item['budget_n']})")
     return '\n'.join(lines)
 
 

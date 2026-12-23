@@ -125,10 +125,11 @@ def event_gate(events, symbol, now):
 _calendar_lock = threading.RLock()
 _calendar_file = None
 _source = 'NONE'
+_ff_retry = 0
 
 
 def snapshot(file=None):
-    global _cache,_calendar_file,_source
+    global _cache,_calendar_file,_source,_ff_retry
     with _calendar_lock:
         if file:
             _calendar_file = file
@@ -139,9 +140,12 @@ def snapshot(file=None):
             for source in ('FF','FINNHUB'):
                 try:
                     if source == 'FF':
+                        if clock < _ff_retry:
+                            continue
                         resp = requests.get(CALENDAR,timeout=5)
                         if resp.status_code == 429:
                             delay = max(delay,int(resp.headers.get('Retry-After','300')))
+                            _ff_retry = clock+delay
                             print('CALENDAR_LIMIT',delay)
                             continue
                         resp.raise_for_status()
@@ -159,7 +163,7 @@ def snapshot(file=None):
                 except (requests.RequestException,ValueError,TypeError,KeyError,AttributeError,OverflowError):
                     continue
             else:
-                _cache = (clock+delay,None)
+                _cache = (clock+min(delay,300),None)
                 _source = 'NONE'
                 print('CALENDAR_SOURCE NONE')
         return _cache[1] or []

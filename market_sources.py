@@ -39,6 +39,10 @@ def labor_events():
     if clock >= _bls[0]:
         try:
             r = requests.get(BLS,timeout=4)
+            if r.status_code==403:
+                _bls = (clock+21600,[])
+                print('BLS_SCHEDULE HTTP_403')
+                return []
             r.raise_for_status()
             events = parse_bls(r.text)
             if not events:
