@@ -40,3 +40,46 @@ def ask_kimi_reflection(trades_context: str) -> dict:
         "cooldown_sec": cooldown_sec,
         "threshold_bump": thresh_bump,
     }
+
+
+def persistent_guard(conn, stats, now):
+    """Reuse absolute expiries, including expired ones. One decision per closing trade.
+
+    Scanner is the single writer under the service's process lock. Preserve
+    outstanding directional pauses across a win, restart or change of direction.
+    """
+    import json
+    import math
+    row = conn.execute("SELECT value FROM runtime WHERE name='reflection193'").fetchone()
+    state = json.loads(row[0]) if row else dict(
+        last=None, until={'LONG':0.,'SHORT':0.}, bump={'val':0.,'until':0.})
+    if not all(math.isfinite(x) and x>=0 for x in [
+            state['until']['LONG'],state['until']['SHORT'],state['bump']['val'],state['bump']['until']]):
+        raise ValueError('invalid reflection state')
+    trades = stats['trades']
+    if not trades:
+        return state,None
+    latest=trades[-1]
+    key=[stats['total_trades'],latest['time'],latest['symbol'],latest['direction']]
+    if key==state['last']:
+        return state,None
+    directions=[]
+    for trade in reversed(trades):
+        if float(trade['pnl'])>=0:
+            break
+        if trade['direction'] not in ('SHORT','LONG'):
+            raise ValueError('invalid trade direction')
+        directions.append(trade['direction'])
+    signal=None
+    if len(directions)>=3:
+        signal=ask_kimi_reflection(' '.join(directions))
+        signal['losses']=len(directions)
+        direction=signal['block_direction']
+        expiry=now+signal['cooldown_sec']
+        if direction:
+            state['until'][direction]=max(state['until'][direction],expiry)
+        state['bump']=dict(val=signal['threshold_bump'],until=expiry)
+    state['last']=key
+    conn.execute("INSERT OR REPLACE INTO runtime(name,value,updated) VALUES('reflection193',?,?)",
+                 (json.dumps(state,allow_nan=False),now))
+    return state,signal

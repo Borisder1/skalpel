@@ -1683,6 +1683,7 @@ def run_bot():
     # V17.0: Дієве охолодження напрямку від Reflection Agent + чесний контроль РЕАЛЬНИХ угод (без VIRTUAL_*)
     _dir_cooldown_until = {"LONG": 0.0, "SHORT": 0.0}
     _refl_thresh_bump = {"val": 0.0, "until": 0.0}
+    _reflection_logged = False
     _chop_throttle_until = 0.0
     def _check_recent_wr():
         """V17.0: Перевіряє лише РЕАЛЬНІ угоди за 2 години — тротлить тільки якщо >=5 реальних угод І сумарний PnL <= -$180."""
@@ -1797,31 +1798,29 @@ def run_bot():
         try:
             import pnl_tracker
             import reflection_agent
-            consec_losses = pnl_tracker.get_consecutive_losses()
-            if consec_losses >= 3:
-                total_trades = len(pnl_tracker.load_stats().get("trades", []))
-                last_reflected_count = getattr(reflection_agent, "_last_reflected_count", 0)
-                
-                # Check if we have new closed trades since the last reflection
-                if total_trades > last_reflected_count:
-                    ctx = pnl_tracker.get_recent_trades_context(limit=consec_losses)
-                    reflection_agent._last_reflected_count = total_trades
-                    analysis = reflection_agent.ask_kimi_reflection(ctx)
-                    regime = analysis.get("regime", "UNKNOWN")
-                    rec = analysis.get("recommendation", "")
-                    b_dir = analysis.get("block_direction")
-                    c_sec = int(analysis.get("cooldown_sec", 0) or 0)
-                    t_bump = float(analysis.get("threshold_bump", 0.0) or 0.0)
-                    if b_dir in ("LONG", "SHORT") and c_sec > 0:
-                        _dir_cooldown_until[b_dir] = time.time() + c_sec
-                    if t_bump > 0 and c_sec > 0:
-                        _refl_thresh_bump["val"] = t_bump
-                        _refl_thresh_bump["until"] = time.time() + c_sec
-                    msg = f"🧠 <b>AI Рефлексія V17.0 (Серія збитків: {consec_losses})</b>\nРинок: <b>{regime}</b>\nДія: {rec}"
-                    print(msg)
-                    send_telegram_message(msg)
-        except Exception as e_refl:
-            print(f"[{datetime.now()}] ⚠️ Помилка виклику Reflection Agent: {e_refl}")
+            stats = pnl_tracker.load_stats()
+            with db.get_db_conn() as conn:
+                guard, signal = reflection_agent.persistent_guard(conn, stats, time.time())
+            _dir_cooldown_until = guard["until"]
+            _refl_thresh_bump = guard["bump"]
+            if signal or not _reflection_logged:
+                print("REFLECTION193", "NEW" if signal else "RESTORED",
+                      json.dumps(dict(until=_dir_cooldown_until, bump=_refl_thresh_bump)))
+                _reflection_logged = True
+        except Exception as exc:
+            print("REFLECTION193_UNAVAILABLE", type(exc).__name__)
+            # Do not scan for entries without verified state. The independent
+            # position monitor keeps managing stops and closes.
+            time.sleep(10)
+            continue
+        if signal:
+            try:
+                send_telegram_message(
+                    f"🛡️ <b>SKALPEL Demo · серія збитків {signal['losses']}</b>\n"
+                    f"Пауза {signal['block_direction'] or 'лише для низьких оцінок'} · "
+                    f"{signal['cooldown_sec']//60} хв · поріг +{signal['threshold_bump']:.2f}")
+            except Exception as exc:
+                print("REFLECTION193_NOTIFY",type(exc).__name__)
 
         def process_pending_confirmations():
             """Швидка обробка pending сигналів без очікування завершення всього циклу сканування."""
