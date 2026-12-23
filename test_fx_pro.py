@@ -70,6 +70,11 @@ class Pro(TestCase):
         self.ex.private_get_v5_position_list.return_value=result
         self.ex.private_get_v5_order_realtime.return_value=result
         self.assertEqual(check([],[],[]),"CLEAR")
+        result["retCode"]="0"
+        self.assertEqual(check([],[],[]),"CLEAR")
+        result["retCode"]="10006"
+        self.assertEqual(check([],[],[]),"INCOMPLETE")
+        result["retCode"]=0
         result["result"]["nextPageCursor"]="more"
         self.assertEqual(check([],[],[]),"INCOMPLETE")
 
@@ -121,3 +126,29 @@ class Pro(TestCase):
             with self.assertRaises(TimeoutError):
                 attempt()
             self.assertIsNotNone(execution.pending("EURUSD/USDT:USDT"))
+
+    @patch("fx_signals._cache",(0,None))
+    @patch("fx_signals.requests.get")
+    def test_calendar_restart(self,get):
+        import tempfile
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            file=signals.restore_calendar(directory)
+            get.return_value.status_code=200
+            get.return_value.json.return_value=[dict(country="USD",impact="High",title="CPI",
+                date=datetime.now(timezone.utc).isoformat())]
+            self.assertEqual(signals.calendar_gate("EURUSDUSDT",file),"NEWS")
+            signals._cache=(0,None)
+            signals.restore_calendar(directory)
+            self.assertEqual(signals.calendar_gate("USDJPYUSDT",file),"NEWS")
+            get.assert_called_once()
+            signals._cache=(0,None)
+            old=time.time()-901
+            os.utime(file,(old,old))
+            signals.restore_calendar(directory)
+            get.return_value.status_code=429
+            get.return_value.headers={"Retry-After":"600"}
+            self.assertEqual(signals.calendar_gate("GBPUSDUSDT",file),"CALENDAR_UNKNOWN")
+            self.assertEqual(signals.calendar_gate("GBPUSDUSDT",file),"CALENDAR_UNKNOWN")
+            self.assertEqual(get.call_count,2)

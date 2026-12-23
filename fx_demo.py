@@ -30,7 +30,7 @@ def check_account(ex, cfg, positions, orders, ledger):
                        (ex.private_get_v5_order_realtime,None)):
         response = call(dict(category="linear",settleCoin="USDT",limit=50))
         result = response["result"]
-        if response["retCode"] != 0 or result.get("nextPageCursor") or not isinstance(result["list"],list):
+        if str(response["retCode"]) != "0" or result.get("nextPageCursor") or not isinstance(result["list"],list):
             return "INCOMPLETE"
         for item in result["list"]:
             if field and float(item[field]) == 0:
