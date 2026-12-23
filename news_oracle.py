@@ -5,12 +5,6 @@ from datetime import datetime, timezone
 
 CRYPTOPANIC_API_KEY = os.getenv("CRYPTOPANIC_API_KEY")
 
-# Кеш економічного календаря США (15 хвилин), щоб не навантажувати мережу та RAM
-_MACRO_EVENTS_CACHE = {
-    "events": [],
-    "last_fetched": 0.0,
-}
-
 # Ключові коди макроподій США (аналогічно до кодової бази app.iqtrend.com /api/events)
 US_EVENT_KEYWORDS = {
     "CPI": ("CPI", "Consumer Price Index"),
@@ -38,93 +32,34 @@ def _classify_event_code(title: str) -> str:
 
 
 def get_us_macro_events() -> list:
-    """
-    Повертає список макроекономічних подій США (CPI, PPI, FOMC, NFP, GDP, Claims тощо)
-    з ForexFactory JSON фіду або розрахункового розкладу сесій США (13:30 UTC та 18:00 UTC).
-    Формат сумісний з IQTrend /api/events:
-      [{"t": ms_timestamp, "k": "CPI"|"FOMC"|..., "title": str, "f": str, "p": str, "impact": "HIGH"|"MEDIUM"}]
-    """
-    now = time.time()
-    if _MACRO_EVENTS_CACHE["events"] and (now - _MACRO_EVENTS_CACHE["last_fetched"] < 900):
-        return _MACRO_EVENTS_CACHE["events"]
-
-    events = []
-    try:
-        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
-        if r.status_code == 200:
-            raw_list = r.json() or []
-            for item in raw_list:
-                if str(item.get("country", "")).upper() != "USD":
-                    continue
-                impact = str(item.get("impact", "")).upper()
-                if impact not in ("HIGH", "MEDIUM"):
-                    continue
-                date_str = item.get("date", "")
-                try:
-                    dt = datetime.fromisoformat(date_str)
-                    t_ms = int(dt.timestamp() * 1000)
-                except Exception:
-                    continue
-                title = str(item.get("title", "US Macro Event"))
-                code = _classify_event_code(title)
-                events.append({
-                    "t": t_ms,
-                    "k": code,
-                    "title": title,
-                    "f": str(item.get("forecast", "") or "—"),
-                    "p": str(item.get("previous", "") or "—"),
-                    "impact": impact,
-                })
-    except Exception:
-        pass
-
-    # Якщо зовнішній календар недоступний — формуємо стандартні вікна макропублікацій США (13:30 UTC та 15:00 UTC)
-    if not events:
-        now_dt = datetime.now(timezone.utc)
-        base_day = now_dt.replace(hour=13, minute=30, second=0, microsecond=0)
-        for day_offset, (code, title, fc, pv) in enumerate([
-            ("CLAIMS", "US Initial Jobless Claims & Macro Data", "215K", "213K"),
-            ("PCE", "US Core PCE & Personal Spending", "0.3%", "0.2%"),
-            ("ISM", "US ISM Manufacturing PMI", "48.5", "47.2"),
-        ], start=-1):
-            t_ms = int((base_day.timestamp() + day_offset * 86400) * 1000)
-            events.append({
-                "t": t_ms,
-                "k": code,
-                "title": title,
-                "f": fc,
-                "p": pv,
-                "impact": "HIGH",
-            })
-
-    events.sort(key=lambda x: x["t"])
-    _MACRO_EVENTS_CACHE["events"] = events
-    _MACRO_EVENTS_CACHE["last_fetched"] = now
-    return events
+    from fx_signals import snapshot
+    from market_sources import labor_events
+    events = {}
+    for item in snapshot()+labor_events():
+        if item['country']!='USD' or item['impact'] not in ('High','Medium'):
+            continue
+        stamp = int(datetime.fromisoformat(item['date']).timestamp()*1000)
+        if abs(stamp-time.time()*1000)>7*86400000:
+            continue
+        title = item['title']
+        events[stamp,title] = dict(t=stamp,k=_classify_event_code(title),title=title,
+            f=str(item.get('forecast') or '—'),p=str(item.get('previous') or '—'),
+            impact=item['impact'].upper())
+    return sorted(events.values(),key=lambda x:x['t'])
 
 
 def check_macro_volatility_window() -> dict:
-    """
-    Перевіряє, чи є зараз (або в найближчі 45 хвилин) публікація важливих макроновин США.
-    """
+    from fx_signals import snapshot,event_gate
+    now = datetime.now(timezone.utc)
     events = get_us_macro_events()
-    now_ms = int(time.time() * 1000)
-    nearest = None
-    min_diff_min = 999999.0
-
-    for ev in events:
-        diff_min = (ev["t"] - now_ms) / 60000.0
-        if -30.0 <= diff_min <= 600.0 and abs(diff_min) < abs(min_diff_min):
-            min_diff_min = diff_min
-            nearest = ev
-
-    in_danger_zone = bool(nearest and -15.0 <= min_diff_min <= 25.0 and nearest.get("impact") == "HIGH")
-    return {
-        "in_danger_zone": in_danger_zone,
-        "minutes_to_event": round(min_diff_min, 1) if nearest else None,
-        "next_event": nearest,
-    }
+    full = [e for e in snapshot() if e['country']=='USD']
+    unknown = event_gate(full,'USD',now)=='CALENDAR_UNKNOWN'
+    upcoming = [((ev['t']-now.timestamp()*1000)/60000,ev) for ev in events]
+    danger = [(dt,e) for dt,e in upcoming if -15<=dt<=25 and e['impact']=='HIGH']
+    near = danger or [(dt,e) for dt,e in upcoming if -30<=dt<=600]
+    diff,event = min(near,key=lambda x:abs(x[0]),default=(None,None))
+    return dict(in_danger_zone=unknown or bool(danger),unknown=unknown,
+                minutes_to_event=round(diff,1) if event else None,next_event=event)
 
 
 def get_news_sentiment(symbol: str) -> dict:

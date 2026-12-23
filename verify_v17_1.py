@@ -170,7 +170,7 @@ class Safety(unittest.TestCase):
         self.ex.market.return_value = {"limits":{"amount":{"min":minimum}}}
         self.ex.amount_to_precision.side_effect = lambda s,v: int(v)
         self.ex.fetch_order.return_value.update(average=100., filled=81, timestamp=60000)
-        with patch.object(bot, "datetime") as clock:
+        with patch.object(bot, "datetime") as clock, patch("news_oracle.check_macro_volatility_window",return_value={"in_danger_zone":False}):
             clock.now.return_value = datetime(2026,1,1,hour)
             return bot.execute_demo_order(self.ex,"X","LONG",100,99,103,104.8,.30,
                 config={"dry_run":False,"use_demo":True},factors={"a":1},score=.88)

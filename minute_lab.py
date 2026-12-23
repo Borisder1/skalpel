@@ -11,6 +11,7 @@ import time
 import zlib
 
 import requests
+import crypto_research as research
 from market_transport import PACER
 from strategy_lab import COST, TRIGGERS, summarize
 
@@ -43,6 +44,9 @@ def entries(rows, sign, atr):
             if (l <= limit if sign == 1 else h >= limit):
                 yield str(fraction), i, min(o,limit) if sign == 1 else max(o,limit)
                 break
+    recovery = research.reclaim(rows,sign,atr)
+    if recovery:
+        yield 'reclaim',*recovery
     # Close through the preceding completed five-minute range, enter next open.
     for i in range(10,31,5):
         edge = max(sign*r[2 if sign==1 else 3] for r in rows[i-10:i-5])
@@ -112,6 +116,8 @@ def experiment(rows, start, side, stop, ctx, rates):
         raise ValueError('bad stop')
     results = {}
     for key,i,price in entries(rows,sign,atr):
+        if key=='reclaim' and ctx.get('regime')=='LONDON_OR_NY':
+            continue
         if sign*(price-stop)<=0 or any(sign*(r[3 if sign==1 else 2]-stop)<=0 for r in rows[:i]):
             continue
         results[key] = {str(t):path(rows[i:],sign,price,stop,t,rates,ctx['tp1'],ctx['tp2'],
@@ -122,7 +128,7 @@ def experiment(rows, start, side, stop, ctx, rates):
         price = rows[0][1]
         results['profile'] = {str(t):path(rows,sign,price,price-sign*atr*p['stop_atr'],
                                          t,rates,p['tp1'],p['tp2']) for t in TRIGGERS}
-    return dict(profile_pass=passed,trials=results)
+    return research.add_modes(dict(profile_pass=passed,trials=results),ctx)
 
 
 def public(route,params):
@@ -273,7 +279,7 @@ DAY=86400000
 
 def daily(db,ledger,end):
     start=end-DAY
-    lines=['SKALPEL V19.1 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
+    lines=['SKALPEL V19.2 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
     counts=db.execute('SELECT sum(selected),sum(checked),sum(limits),sum(requests) FROM health19 WHERE bucket>=? AND bucket<?',
                       (start,end)).fetchone()
     if counts[0]:
@@ -330,11 +336,16 @@ def daily(db,ledger,end):
                     lines.append(f"FX paper · перевірок {sum(scans.values())} · вікон із сигналами {scans.get('PAPER',0)} · спред {scans.get('SPREAD',0)} · M1 {len(results)} · сума {sum(results):+.2f}R")
             except sqlite3.Error:
                 lines.append('FX · немає даних')
+    check=research.audit(db,stats,evaluate)
+    for k,item in check['groups'].items():
+        if k.startswith('entry/'):
+            lines.append(f"M1 {k[6:]} · входи {item['fills']}/{item['n']} · Δ {item['delta']:+.3f}R")
     return '\n'.join(lines)
 
 
 def start_worker(lab,token,chat,fx):
     def run():
+        reported=None
         while True:
             try:
                 now=int(time.time()*1000)
@@ -357,6 +368,15 @@ def start_worker(lab,token,chat,fx):
                         db.execute("DELETE FROM trials19 WHERE start<?",(now-90*DAY,))
                         db.execute("DELETE FROM health19 WHERE bucket<?",(now-90*DAY,))
                     work(db,now)
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='samples'").fetchone():
+                        research.upgrade(db,experiment,limit=128 if reported is None else 8)
+                        if reported!=now//900000:
+                            data=research.audit(db,stats,evaluate)
+                            groups=data.pop('groups')
+                            print('M1_AUDIT',json.dumps(data))
+                            for key,item in groups.items():
+                                print('M1_GROUP',key,json.dumps(item))
+                            reported=now//900000
             except Exception as exc:
                 print('M1_RETRY',type(exc).__name__)
             time.sleep(60)
