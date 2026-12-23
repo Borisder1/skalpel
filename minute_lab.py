@@ -12,6 +12,9 @@ import zlib
 
 import requests
 import crypto_research as research
+import walk193
+import execution_quality193
+import shadow193
 from market_transport import PACER
 from strategy_lab import COST, TRIGGERS, summarize
 
@@ -133,7 +136,10 @@ def experiment(rows, start, side, stop, ctx, rates):
         price = rows[0][1]
         results['profile'] = {str(t):path(rows,sign,price,price-sign*atr*p['stop_atr'],
                                          t,rates,p['tp1'],p['tp2']) for t in TRIGGERS}
-    return research.add_modes(dict(profile_pass=passed,trials=results),ctx)
+    record = research.add_modes(dict(profile_pass=passed,trials=results),ctx)
+    if ctx.get('midpoint') is not None:
+        record['midpoint']=shadow193.midpoint_path(rows,side,stop,ctx['midpoint'],rates)
+    return record
 
 
 def public(route,params):
@@ -284,7 +290,7 @@ DAY=86400000
 
 def daily(db,ledger,end):
     start=end-DAY
-    lines=['SKALPEL V19.2 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
+    lines=['SKALPEL V19.3 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
     counts=db.execute('SELECT sum(selected),sum(checked),sum(limits),sum(requests) FROM health19 WHERE bucket>=? AND bucket<?',
                       (start,end)).fetchone()
     if counts[0]:
@@ -347,6 +353,20 @@ def daily(db,ledger,end):
             delta=item['budget_delta']
             if delta is not None:
                 lines.append(f"M1 {k[6:]} · входи {item['fills']}/{item['n']} · Δ з витратами в ризику {delta:+.3f}R (n={item['budget_n']})")
+    try:
+        report = walk193.report(db)
+        short = report['short']
+        if short['n']:
+            lines.append(f"SHORT RANGE_MTF_REV · накопичено {short['wins']}/{short['n']} у плюс · {short['mean']:+.3f}R · очікують {report['pending']}")
+            lines.append(f"Walk-forward · завершено блоків SHORT {report['short_wf']['folds']} · усі {report['all_wf']['folds']}")
+        if ledger:
+            file=ledger.with_name('shadow193.db')
+            if file.is_file():
+                with closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro',uri=True,timeout=.1)) as secondary:
+                    for key,v in shadow193.summary(secondary).items():
+                        lines.append(f"{key} · накопичено {v['n']} · очікують {v['pending']} · середнє {v['mean'] if v['n'] else '—'}R")
+    except (sqlite3.Error,ValueError,TypeError,KeyError):
+        lines.append('V19.3 · немає даних')
     return '\n'.join(lines)
 
 
@@ -374,7 +394,10 @@ def start_worker(lab,token,chat,fx):
                         db.execute("DELETE FROM minute_cache WHERE start<?",(now-7*DAY,))
                         db.execute("DELETE FROM trials19 WHERE start<?",(now-90*DAY,))
                         db.execute("DELETE FROM health19 WHERE bucket<?",(now-90*DAY,))
-                    work(db,now)
+                    try:
+                        work(db,now)
+                    except Exception as exc:
+                        print('M1_RETRY',type(exc).__name__)
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='samples'").fetchone():
                         research.upgrade(db,experiment,limit=128 if reported is None else 8)
                         if reported!=now//900000:
@@ -383,7 +406,18 @@ def start_worker(lab,token,chat,fx):
                             print('M1_AUDIT',json.dumps(data))
                             for key,item in groups.items():
                                 print('M1_GROUP',key,json.dumps(item))
-                            reported=now//900000
+                            try:
+                                for key,part in walk193.report(db).items():
+                                    print('WALK193',key,json.dumps(part))
+                                print('EXECUTION193',json.dumps(execution_quality193.report(lab.ledger)))
+                            except Exception as exc:
+                                print('AUDIT193_ERROR',type(exc).__name__)
+                    current=now//900000
+                    try:
+                        shadow193.tick(Path(lab.path).parent,now,schema,work,reported!=current)
+                    except Exception as exc:
+                        print('SHADOW193_RETRY',type(exc).__name__)
+                    reported=current
             except Exception as exc:
                 print('M1_RETRY',type(exc).__name__)
             time.sleep(60)

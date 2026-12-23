@@ -103,3 +103,32 @@ def reference(symbol, mid, quoted):
                     bybit_delta_bps=round((2*mid/(a+b)-1)*10000,3))
     except (requests.RequestException,TypeError,KeyError,IndexError,ValueError,AttributeError):
         return dict(status='UNAVAILABLE')
+
+
+def probe_calendar():
+    """One public calendar entitlement check. Never log headers, bodies or tokens."""
+    if not os.getenv('FINNHUB_API_KEY'):
+        return {'status':'NOT_CONFIGURED'}
+    try:
+        now=datetime.now(UTC)
+        events=secondary(now)
+        current=[e for e in events if abs((datetime.fromisoformat(e['date'])-now).total_seconds())<=7*86400]
+        return dict(status='DATA' if current else 'EMPTY',events=len(current),
+                    currencies=sorted({e['country'] for e in current}))
+    except requests.HTTPError as error:
+        status=error.response.status_code if error.response is not None else None
+        result=dict(status='HTTP_ERROR',code=status)
+        if status in (401,403):
+            try:
+                message=str(error.response.json().get('error','')).lower()
+                if 'access' in message:
+                    result['reason']='ACCESS_DENIED'
+                elif 'api key' in message or 'token' in message:
+                    result['reason']='AUTH'
+            except (ValueError,TypeError,AttributeError):
+                pass
+        return result
+    except requests.RequestException:
+        return {'status':'NETWORK_ERROR'}
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        return {'status':'INVALID_RESPONSE'}
