@@ -109,6 +109,14 @@ def resolve(ex, symbol):
             if not order.get("id") or not math.isfinite(price) or price <= 0:
                 raise ValueError("Invalid execution")
             risk = qty * (abs(price - data["sl"]) + price * .0011)
+            fee = order.get('fee')
+            if isinstance(fee,dict) and fee.get('currency')=='USDT' and isinstance(data.get('factors_snapshot'),dict):
+                try:
+                    value = float(fee['cost'])
+                    if math.isfinite(value):
+                        data['factors_snapshot']['_entry_fee_usdt'] = value
+                except (KeyError,ValueError,TypeError,OverflowError):
+                    pass
             db.log_trade(symbol=symbol, entry=price, order_id=order["id"], initial_qty=qty,
                          initial_risk=risk, opened_ms=int(order["timestamp"]), conn=c, **data)
     if kind == "entry":

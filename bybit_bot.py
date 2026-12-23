@@ -56,6 +56,7 @@ def serialized_entry(fn):
 import db_logger as db
 import strategy_lab
 import minute_lab
+import shadow193
 import forex_lab
 import fx_demo
 import math
@@ -1641,7 +1642,7 @@ def run_bot():
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V19 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V19.3 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -1995,6 +1996,7 @@ def run_bot():
             now_ms = int(time.time()*1000)
             bucket = now_ms // M15 * M15
             seeds = {}
+            shadow_batch = []
             funnel = Funnel(cycle_symbols)
             cycle_rate_limits += sum(v in ("HTTP_429", "BYBIT_10006_EMPTY") for v in api_errors.values())
             data_15m = parallel_data.get(TIMEFRAME, {})
@@ -2055,6 +2057,11 @@ def run_bot():
                                                        closed_state.rel_vol)) or closed_state.atr <= 0:
                     funnel.outcome[symbol] = "INVALID_INDICATOR"
                     continue
+                try:
+                    for case in shadow193.candidates(raw_15m,closed_state,regime_name):
+                        shadow_batch.append((symbol,case))
+                except Exception as exc:
+                    print("SHADOW193_SIGNAL_ERROR",symbol,type(exc).__name__)
                 preview.observe(symbol, bucket, states, active_filters["label"])
                 cycle_scanned += 1
                 funnel.stages["evaluated"] += 1
@@ -2816,8 +2823,17 @@ def run_bot():
         healthy = eligible(len(cycle_symbols), cycle_scanned, btc_ok and "BTC/USDT:USDT" in data_4h
                            and quality(data_4h.get("BTC/USDT:USDT"), H4, now_ms) is None,
                            regime_name, funnel.outcome.values())
+        if healthy:
+            try:
+                for sym,seed in seeds.items():
+                    case = shadow193.recovery(seed,funnel.outcome.get(sym))
+                    if case:
+                        shadow_batch.append((sym,case))
+                shadow193.enqueue(bucket,shadow_batch)
+            except Exception as exc:
+                print("SHADOW193_QUEUE_ERROR",type(exc).__name__)
         if api_alert.due(not healthy or cycle_rate_limits > 0):
-            send_telegram_message(f"⚠️ SKALPEL V19 · 3 проблемні цикли поспіль. "
+            send_telegram_message(f"⚠️ SKALPEL V19.3 · 3 проблемні цикли поспіль. "
                                   f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
                                   f"ліміти {cycle_rate_limits}, режим {regime_name}")
         print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,
