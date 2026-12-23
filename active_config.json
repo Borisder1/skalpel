@@ -1,5 +1,6 @@
 {
   "use_demo": true,
+  "fx_demo": true,
   "base_url": "https://api-demo.bybit.com",
   "api_key": "",
   "api_secret": "",

@@ -9,6 +9,7 @@ import sqlite3
 import time
 from zoneinfo import ZoneInfo
 
+from fx_signals import patterns, basket, calendar_gate
 from minute_lab import public, work, schema, compare
 from strategy_diagnostics import M15, quality
 
@@ -39,7 +40,7 @@ def validate(info,symbol):
         raise ValueError('unexpected instrument')
 
 
-def plan(info,rows,ticker,now,risk=10.,cap=3000.):
+def plan(info,rows,ticker,now,risk=10.,cap=3000., *, pattern="FX_SWEEP", diagnostics=None):
     sym=info['symbol']
     validate(info,sym)
     if quality(rows,M15,now):
@@ -52,20 +53,19 @@ def plan(info,rows,ticker,now,risk=10.,cap=3000.):
     atr=sum(max(b[2],a[4])-min(b[3],a[4]) for a,b in zip(closed[-15:],closed[-14:]))/14
     pip=.01 if sym=='USDJPYUSDT' else .0001
     tick=float(info['priceFilter']['tickSize'])
+    if diagnostics is not None:
+        diagnostics.update(spread_pips=round((ask-bid)/pip,4),
+            limit_pips=round(min(2,.2*atr/pip),4),basis_bps=round(((ask+bid)*.5/index-1)*10000,3))
     if not session(now):
         return 'OFF_SESSION',None
     if not atr>0 or ask-bid>min(2*pip,.2*atr):
         return 'SPREAD',None
     if abs((ask+bid)*.5/index-1)>.001:
         return 'BASIS',None
-    upper=max(x[2] for x in prior)
-    lower=min(x[3] for x in prior)
-    if bar[3]<lower<bar[4] and bar[4]>bar[1]:
-        sign,entry=1,ask
-    elif bar[2]>upper>bar[4] and bar[4]<bar[1]:
-        sign,entry=-1,bid
-    else:
+    sign=patterns(closed).get(pattern)
+    if not sign:
         return 'NO_SWEEP',None
+    entry=ask if sign==1 else bid
     if abs(entry-bar[4])>.5*atr:
         return 'LATE',None
     extreme=bar[3] if sign==1 else bar[2]
@@ -79,46 +79,89 @@ def plan(info,rows,ticker,now,risk=10.,cap=3000.):
         return 'MIN_SIZE',None
     return 'PAPER',dict(side='LONG' if sign==1 else 'SHORT',entry=entry,stop=stop,
                       qty=qty,pips=round(unit/pip,2),spread_pips=round((ask-bid)/pip,3),
-                      atr=atr,tp1=3.,tp2=4.8,pattern='FX_SWEEP',regime='LONDON_OR_NY',
+                      atr=atr,tp1=3.,tp2=4.8,pattern=pattern,regime='LONDON_OR_NY',
                       funding_hint=ticker.get('fundingRate'))
 
 
-def scan(db,sym,now):
-    info=public('instruments-info',dict(category='linear',symbol=sym))[0]
-    validate(info,sym)
-    data=public('kline',dict(category='linear',symbol=sym,interval='15',limit=100))
-    rows=sorted([[int(r[0]),*map(float,r[1:6])] for r in data])
+def scan(db,sym,now,info,rows,frames,submit):
     quote=public('tickers',dict(category='linear',symbol=sym))[0]
     finished=int(time.time()*1000)
     if finished//M15!=now//M15:
         raise ValueError('rollover')
-    reason,ctx=plan(info,rows,quote,finished)
-    with db:
+    candidates=patterns(rows[:-1])
+    diagnostics={}
+    samples=[]
+    for name in candidates or ['FX_SWEEP']:
+        reason,ctx=plan(info,rows,quote,finished,pattern=name,diagnostics=diagnostics)
         if ctx:
+            samples.append(ctx)
+    metrics=basket(frames,FX).get(sym,{})
+    news=calendar_gate(sym) if submit and session(finished) else 'OFF'
+    diagnostics.update(metrics,news=news,patterns=list(candidates))
+    bucket=rows[-1][0]
+    with db:
+        for ctx in samples:
+            name=ctx['pattern']
+            birth=str(rows[-2][0])+('' if name=='FX_SWEEP' else ':'+name)
+            ctx.update(metrics,news=news)
             db.execute("""INSERT OR IGNORE INTO samples(symbol,birth,side,gate,start,stop,context)
-              VALUES(?,?,?,?,?,?,?)""",(sym[:-4]+'/USDT:USDT',str(rows[-2][0]),ctx['side'],
-                          'FX_SWEEP',rows[-1][0]+M15,ctx['stop'],json.dumps(ctx,allow_nan=False)))
-        db.execute('INSERT OR REPLACE INTO scans VALUES(?,?,?)',(sym,rows[-1][0],reason))
-    print('FX_SCAN',sym,reason,json.dumps(ctx))
+              VALUES(?,?,?,?,?,?,?)""",(sym[:-4]+'/USDT:USDT',birth,ctx['side'],
+                          name,bucket+M15,ctx['stop'],json.dumps(ctx,allow_nan=False)))
+        db.execute('INSERT OR REPLACE INTO scans VALUES(?,?,?)',(sym,bucket,reason))
+        db.execute('INSERT OR REPLACE INTO details191 VALUES(?,?,?)',(sym,bucket,json.dumps(diagnostics)))
+    print('FX_SCAN',sym,reason,json.dumps(diagnostics))
+    if samples and submit:
+        try:
+            if len({c['side'] for c in samples})>1:
+                result='CONFLICT'
+            elif news!='CLEAR':
+                result=news
+            elif not metrics:
+                result='INCOMPLETE_BASKET'
+            else:
+                result=submit(info,rows,samples[0])
+            print('FX_DEMO',sym,result or 'NOT_READY')
+        except Exception as exc:
+            print('FX_DEMO',sym,'ERROR',type(exc).__name__)
 
 
-def cycle(db,now):
+def cycle(db,now,submit=None,cache=None):
     schema(db)
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS samples(symbol TEXT,birth TEXT,side TEXT,
             gate TEXT,start INTEGER,stop REAL,context TEXT,PRIMARY KEY(symbol,birth,side))""")
         db.execute('CREATE TABLE IF NOT EXISTS scans(symbol TEXT,bucket INTEGER,reason TEXT,PRIMARY KEY(symbol,bucket))')
-        for table,col,days in [('minute_cache','start',7),('trials19','start',90),
+        db.execute('CREATE TABLE IF NOT EXISTS details191(symbol TEXT,bucket INTEGER,data TEXT,PRIMARY KEY(symbol,bucket))')
+        for table,col,days in [('details191','bucket',90),('minute_cache','start',7),('trials19','start',90),
                                ('samples','start',90),('scans','bucket',90)]:
             db.execute(f'DELETE FROM {table} WHERE {col}<?',(now-days*86400000,))
     bucket=now//M15*M15
-    for sym in FX:
-        if db.execute('SELECT 1 FROM scans WHERE symbol=? AND bucket=?',(sym,bucket)).fetchone():
-            continue
-        try:
-            scan(db,sym,now)
-        except Exception as exc:
-            print('FX_SKIP',sym,type(exc).__name__)
+    done={x[0] for x in db.execute('SELECT symbol FROM scans WHERE bucket=?',(bucket,))}
+    frames={}
+    cache={} if cache is None else cache
+    if not done.issuperset(FX):
+        for sym in FX:
+            try:
+                expiry,info,last,rows=cache.get(sym,(0,None,None,None))
+                if expiry<=now:
+                    info=public('instruments-info',dict(category='linear',symbol=sym))[0]
+                    validate(info,sym)
+                    expiry=now+3600000
+                if last!=bucket:
+                    data=public('kline',dict(category='linear',symbol=sym,interval='15',limit=100))
+                    rows=sorted([[int(r[0]),*map(float,r[1:6])] for r in data])
+                    if quality(rows,M15,now):
+                        raise ValueError('M15')
+                cache[sym]=(expiry,info,bucket,rows)
+                frames[sym]=rows
+            except Exception as exc:
+                print('FX_SKIP',sym,type(exc).__name__)
+        for sym,rows in frames.items():
+            if sym not in done:
+                try:
+                    scan(db,sym,now,cache[sym][1],rows,frames,submit)
+                except Exception as exc:
+                    print('FX_SKIP',sym,type(exc).__name__)
     with db:
         db.execute('INSERT OR REPLACE INTO health19 VALUES(?,?,?,?,?)',
                    (bucket,len(FX),db.execute('SELECT count(*) FROM scans WHERE bucket=?',(bucket,)).fetchone()[0],0,0))
@@ -126,11 +169,14 @@ def cycle(db,now):
     work(db,now)
 
 
-def run(directory):
+def run(directory,submit=None):
+    if submit:
+        print("FX_CALENDAR", {symbol:calendar_gate(symbol) for symbol in FX})
+    cache={}
     while True:
         try:
             with closing(sqlite3.connect(Path(directory)/'fx_paper.db',timeout=.25)) as db:
-                cycle(db,int(time.time()*1000))
+                cycle(db,int(time.time()*1000),submit,cache)
         except Exception as exc:
             print('FX_RETRY',type(exc).__name__)
         time.sleep(120)
@@ -141,4 +187,4 @@ if __name__=='__main__':
     file=Path(sys.argv[1] if len(sys.argv)>1 else '/data/fx_paper.db')
     with closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro',uri=True)) as db:
         print(dict(db.execute("SELECT reason,count(*) FROM scans GROUP BY reason")))
-        print(json.dumps(compare(db),indent=2))
+        print(json.dumps(compare(db,by_pair=True),indent=2))

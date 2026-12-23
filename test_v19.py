@@ -70,7 +70,8 @@ class Forex(TestCase):
             fx.cycle(db,NOW)
             fx.cycle(db,NOW)
             self.assertEqual(api.call_count,3)
-            self.assertEqual(db.execute('select count(*) from samples').fetchone()[0],1)
+            self.assertEqual(set(db.execute('select gate from samples')), {('FX_SWEEP',),('ASIA_SWEEP',)})
+            self.assertEqual(db.execute('select count(*) from samples').fetchone()[0],2)
 
 
 class Minute(TestCase):

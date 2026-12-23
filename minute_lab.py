@@ -126,7 +126,7 @@ def experiment(rows, start, side, stop, ctx, rates):
 
 
 def public(route,params):
-    if not PACER.acquire(time.monotonic()+2):
+    if not PACER.acquire(time.monotonic()+10):
         raise TimeoutError('cooldown')
     res = requests.get('https://api.bybit.com/v5/market/'+route,params=params,timeout=6)
     if res.status_code in (403,429):
@@ -234,12 +234,15 @@ def evaluate(pairs,coverage):
     return result
 
 
-def compare(db):
+def compare(db, by_pair=False):
     groups=defaultdict(list)
     misses=defaultdict(int)
     selected,checked=db.execute("SELECT sum(selected),sum(checked) FROM health19").fetchone()
     coverage=(checked or 0)/(selected or 1)
-    for start,side,raw in db.execute("SELECT start,side,result FROM trials19 WHERE result IS NOT NULL ORDER BY start,symbol,birth"):
+    query = """SELECT t.start,t.side,t.result,t.symbol,s.gate FROM trials19 t JOIN samples s USING(symbol,birth,side) WHERE t.result IS NOT NULL ORDER BY t.start,t.symbol,t.birth""" if by_pair else "SELECT start,side,result,NULL,NULL FROM trials19 WHERE result IS NOT NULL ORDER BY start,symbol,birth"
+    for start,side,raw,sym,gate in db.execute(query):
+        if by_pair:
+            side = f"{sym} {gate} {side}"
         record=json.loads(raw)
         trials=record['trials']
         base=trials['market']['1.65']
@@ -270,7 +273,7 @@ DAY=86400000
 
 def daily(db,ledger,end):
     start=end-DAY
-    lines=['SKALPEL V19 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
+    lines=['SKALPEL V19.1 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
     counts=db.execute('SELECT sum(selected),sum(checked),sum(limits),sum(requests) FROM health19 WHERE bucket>=? AND bucket<?',
                       (start,end)).fetchone()
     if counts[0]:
@@ -280,13 +283,19 @@ def daily(db,ledger,end):
             trades={(s,t):(p,r) for s,t,p,r in c.execute("""SELECT symbol,opened_ms,pnl,initial_risk FROM trades
                 WHERE confirmed=1 AND initial_risk>0 AND pnl IS NOT NULL""")}
         vals=[]
+        fx_vals=[]
         paths=[]
         for sym,t,raw in db.execute("SELECT symbol,opened,result FROM demo_paths WHERE closed>=? AND closed<? ORDER BY closed",(start,end)):
             if (sym,t) in trades:
+                from forex_lab import is_fx
+                if is_fx(sym,{}):
+                    fx_vals.append(trades[sym,t])
+                    continue
                 vals.append(trades[sym,t])
             if raw and json.loads(raw)['state']=='done':
                 paths.append(json.loads(raw))
-        lines.append(f'DEMO · закрито {len(vals)}')
+        lines.append(f'Крипта DEMO · закрито {len(vals)}')
+        lines.append(f'FX DEMO · закрито {len(fx_vals)} · {sum(p for p,r in fx_vals):+.2f} USDT')
         if vals:
             data=stats([p/r for p,r in vals])
             lines.append(f"PnL {sum(p for p,r in vals):+.2f} USDT · WR {data['win_pct']}% · PF(R) {data['pf'] if data['pf'] is not None else '—'}")
@@ -318,7 +327,7 @@ def daily(db,ledger,end):
                     scans=dict(f.execute('SELECT reason,count(*) FROM scans WHERE bucket>=? AND bucket<? GROUP BY reason',(start,end)))
                     results=[json.loads(r[0])['trials']['market']['1.65']['r'] for r in f.execute(
                         'SELECT result FROM trials19 WHERE start>=? AND start<? AND result IS NOT NULL',(start-WINDOW*MIN,end-WINDOW*MIN))]
-                    lines.append(f"FX paper · перевірок {sum(scans.values())} · сигналів {scans.get('PAPER',0)} · M1 {len(results)} · сума {sum(results):+.2f}R")
+                    lines.append(f"FX paper · перевірок {sum(scans.values())} · вікон із сигналами {scans.get('PAPER',0)} · спред {scans.get('SPREAD',0)} · M1 {len(results)} · сума {sum(results):+.2f}R")
             except sqlite3.Error:
                 lines.append('FX · немає даних')
     return '\n'.join(lines)

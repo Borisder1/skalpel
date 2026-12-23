@@ -39,7 +39,7 @@ def allowed(cfg, equity, day=None):
             WHERE status='PENDING_RECONCILIATION' LIMIT 1""").fetchone()
 
 
-def submit(ex, symbol, side, qty, payload, params=None):
+def submit(ex, symbol, side, qty, payload, params=None, *, limit_price=None):
     """Persist before sending. A timeout is not permission to send again."""
     link = "sk" + uuid.uuid4().hex
     with db.get_db_conn() as c:
@@ -48,7 +48,19 @@ def submit(ex, symbol, side, qty, payload, params=None):
     args = dict(params or {}, orderLinkId=link)
     if payload["kind"] != "entry":
         args["reduceOnly"] = True
-    order = ex.create_order(symbol=symbol, type="market", side=side, amount=qty, params=args)
+    try:
+        if limit_price is None:
+            order = ex.create_order(symbol=symbol, type="market", side=side, amount=qty, params=args)
+        else:
+            order = ex.create_order(symbol=symbol, type="limit", price=limit_price,
+                                    side=side, amount=qty, params=args)
+    except Exception as exc:
+        # Only a definitive exchange refusal can release this intent. Never retry a timeout.
+        if limit_price is not None and '"retCode":110126,' in str(exc).replace(" ", ""):
+            with db.get_db_conn() as c:
+                c.execute("DELETE FROM intents WHERE link=? AND oid IS NULL",(link,))
+            raise PermissionError("TradFi agreement required (110126)") from exc
+        raise
     if order and order.get("id"):
         with db.get_db_conn() as c:
             c.execute("UPDATE intents SET oid=? WHERE link=?", (order["id"], link))

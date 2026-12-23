@@ -57,6 +57,7 @@ import db_logger as db
 import strategy_lab
 import minute_lab
 import forex_lab
+import fx_demo
 import math
 from db_logger import init_db, log_trade, update_trade_status, get_open_trades, get_trade_by_order_id, update_breakeven_status, is_blacklisted, blacklist_symbol, get_symbol_loss_count, cleanup_expired_blacklist, get_active_blacklist
 from ai_signal_agent import generate_ai_signal
@@ -597,7 +598,11 @@ def load_dynamic_config():
     if os.path.exists(CONFIG_PATH):
         try:
             with open(CONFIG_PATH, 'r') as f:
-                return json.load(f)
+                cfg = json.load(f)
+            if "fx_demo" not in cfg and CONFIG_PATH != _script_config:
+                with open(_script_config, encoding="utf-8") as defaults:
+                    cfg["fx_demo"] = json.load(defaults).get("fx_demo") is True
+            return cfg
         except JSONDecodeError as e:
             print(f"Помилка завантаження active_config.json: {e}")
             # Fallback: інколи після ручного merge в файлі залишається зайвий хвіст.
@@ -1584,7 +1589,43 @@ def run_bot():
     # Завантажуємо повний список доступних символів один раз
     all_symbols = get_all_usdt_symbols(exchange)
     lab = strategy_lab.Lab(_data_dir, db.DB_PATH)
-    minute_lab.start_worker(lab, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, lambda: forex_lab.run(_data_dir))
+    @serialized_entry
+    def submit_fx(info, rows, signal):
+        cfg = load_dynamic_config()
+        if not fx_demo.enabled(protection, cfg):
+            return "DISABLED"
+        positions = get_open_positions(protection)
+        orders = protection.fetch_open_orders()
+        state = fx_demo.check_account(protection, cfg, positions, orders, get_open_trades())
+        if state != "CLEAR":
+            return state
+        symbol = info["symbol"][:-4]+"/USDT:USDT"
+        direction = signal["side"]
+        if not can_open_position(symbol, direction, positions, orders, cfg):
+            return "PORTFOLIO"
+        if sum(str(p["side"]).upper()==direction for p in positions) >= int(cfg.get("max_same_direction_positions",2)):
+            return "DIRECTION"
+        balance = protection.fetch_balance()
+        free = float(balance["USDT"]["free"])
+        total = extract_usdt_equity(balance, fallback=0.)
+        if not (math.isfinite(free) and free>0 and math.isfinite(total) and total>0):
+            return "BALANCE"
+        pool = get_trading_pool_state(cfg, positions, free, total)
+        equity = pool["pool_equity"]
+        if not execution.allowed(cfg, equity):
+            return "RISK_HALT"
+        budget = min(10., float(cfg["max_trade_risk_usd"]), equity*float(cfg["risk_pct"])/100)
+        cap = min(3000., min(free,pool["pool_free_usdt"])*float(cfg["max_position_notional_pct"])/100)
+        if time.monotonic()-_supervisor.last_sync > 30:
+            return "STALE_SYNC"
+        try:
+            return fx_demo.enter(protection,cfg,info,rows,signal,budget,cap)
+        except PermissionError:
+            return "AGREEMENT_REQUIRED"
+
+    print("FX_MODE", "DEMO_GUARDED" if fx_demo.enabled(protection,startup_config) else "PAPER",
+          "max_positions=1 risk_cap=10")
+    minute_lab.start_worker(lab, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, lambda: forex_lab.run(_data_dir,submit_fx))
     cycle_index = 0
     filter_manager = AdaptiveFilterManager()
     clock = CandleClock()
