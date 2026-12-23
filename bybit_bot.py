@@ -884,6 +884,10 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
             or not 3 <= datetime.now(timezone.utc).hour < 18):
         return None
     try:
+        from news_oracle import check_macro_volatility_window
+        if check_macro_volatility_window()["in_danger_zone"]:
+            print("CRYPTO_MACRO_HALT",symbol)
+            return None
         levels_ok, levels_reason = validate_trade_levels(direction, entry, sl, tp1, tp2)
         if not levels_ok:
             print(f"[{datetime.now()}] ⛔ Пропускаємо {symbol}: {levels_reason}")
@@ -2147,6 +2151,9 @@ def run_bot():
                         seeds[symbol] = dict(side=setup_dir, birth=str(birth_bar.timestamp),
                                              stop=last_state.setup.sl, atr=atr_v,
                                              pattern=str(last_state.setup.setup_type), regime=regime_name)
+                        seeds[symbol]["birth_metrics"] = dict(adx=float(adx_v),volume=float(vol_v))
+                        seeds[symbol]["checks"] = dict(runtime=dict(ADX=bool(adx_v>=adx_t),
+                            VOL=bool(vol_v>=vol_t),FVG=bool(fvg_v>=fvg_t)))
                         if not funnel.check(symbol, setup_dir, {
                                 "ADX": (adx_v, adx_t, 2.), "VOL": (vol_v, vol_t, vol_t*.1),
                                 "FVG": (fvg_v, fvg_t, .02)}):
@@ -2233,6 +2240,14 @@ def run_bot():
                         if not all(math.isfinite(x) for x in (rsi_now, dist_res, dist_sup, range_pct)):
                             funnel.outcome[symbol] = "INVALID_METRIC"
                             continue
+                        long_side = direction=="LONG"
+                        strong = adx_v>=25 and vol_v>=1.25
+                        seeds[symbol]["checks"]["structure"] = dict(
+                            RSI=bool(rsi_now<=67 if long_side else rsi_now>=33),
+                            WALL=bool((dist_res if long_side else dist_sup)>=.65),
+                            RANGE=bool(range_pct<=(72 if strong else 64) if long_side else range_pct>=(28 if strong else 36)),
+                            MTF=bool((mtf_bull if long_side else mtf_bear)>=3),
+                            REV=rev_sig!=("BEARISH_CHOCH" if long_side else "BULLISH_CHOCH"))
                         if direction == "LONG" and (rsi_now > 67.0 or dist_res < 0.65):
                             print(f"[{datetime.now()}] 🧱 Пропускаємо {symbol} LONG: впирається в 4H Опір ({dist_res:.2f} ATR) або перекуплений RSI={rsi_now:.1f}")
                             funnel.outcome[symbol] = "RSI_OR_WALL"
@@ -2467,13 +2482,17 @@ def run_bot():
                         try:
                             from news_oracle import check_macro_volatility_window
                             m_win = check_macro_volatility_window()
+                            if m_win.get("unknown"):
+                                funnel.outcome[symbol] = "CALENDAR_UNKNOWN"
+                                continue
                             if m_win.get("in_danger_zone"):
                                 ev_info = m_win.get("next_event") or {}
                                 print(f"[{datetime.now()}] 🇺🇸 US Macro Shield: Пропускаємо {symbol} під час виходу новин США {ev_info.get('k', 'USD')}")
                                 funnel.outcome[symbol] = "NEWS"
                                 continue
                         except Exception:
-                            pass
+                            funnel.outcome[symbol] = "CALENDAR_ERROR"
+                            continue
                         
                         # V16.2 Інституційний Розклад (Варіант А): у мертвій вечірній/нічній зоні 18:00 - 02:59 UTC (20:00 - 05:00 Київ)
                         # не ризикуємо грошима на Bybit і не витрачаємо Vision AI квоту — відправляємо сигнал тихо у VIRTUAL_OPEN для самонавчання!

@@ -8,6 +8,8 @@ from pathlib import Path
 import time
 
 import requests
+import threading
+import market_sources
 
 LONDON = ZoneInfo("Europe/London")
 NY = ZoneInfo("America/New_York")
@@ -23,9 +25,9 @@ def restore_calendar(directory):
         age = time.time()-file.stat().st_mtime
         if 0 <= age < 900:
             events = json.loads(file.read_text(encoding="utf-8"))
-            if isinstance(events,list) and events:
+            if isinstance(events,list) and event_gate(events,'USD',datetime.now(UTC))!='CALENDAR_UNKNOWN':
                 _cache = (time.monotonic()+900-age,events)
-    except (OSError,ValueError):
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
         pass
     return file
 
@@ -103,6 +105,8 @@ def event_gate(events, symbol, now):
     sunday = local.date()-timedelta(days=(local.weekday()+1)%7)
     current = False
     for event in events:
+        if not event['country'] or not event['title'] or event['impact'] not in ('Holiday','High','Medium','Low','Non-Economic'):
+            return 'CALENDAR_UNKNOWN'
         when = datetime.fromisoformat(event["date"])
         if when.tzinfo is None:
             return "CALENDAR_UNKNOWN"
@@ -118,24 +122,61 @@ def event_gate(events, symbol, now):
     return "CLEAR" if current else "CALENDAR_UNKNOWN"
 
 
-def calendar_gate(symbol, file=None):
-    global _cache
-    clock = time.monotonic()
-    try:
+_calendar_lock = threading.RLock()
+_calendar_file = None
+_source = 'NONE'
+
+
+def snapshot(file=None):
+    global _cache,_calendar_file,_source
+    with _calendar_lock:
+        if file:
+            _calendar_file = file
+        clock = time.monotonic()
+        now = datetime.now(UTC)
         if clock >= _cache[0]:
-            _cache = (clock+300, None)
-            resp = requests.get(CALENDAR,timeout=5)
-            if resp.status_code == 429:
-                delay = int(resp.headers.get("Retry-After","300"))
-                _cache = (clock+max(delay,300), None)
-                return "CALENDAR_UNKNOWN"
-            resp.raise_for_status()
-            events = resp.json()
-            if event_gate(events,symbol,datetime.now(UTC)) == "CALENDAR_UNKNOWN":
-                return "CALENDAR_UNKNOWN"
-            _cache = (clock+900, events)
-            if file:
-                save_calendar(file,events)
-        return event_gate(_cache[1],symbol,datetime.now(UTC))
-    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OverflowError):
-        return "CALENDAR_UNKNOWN"
+            delay = 300
+            for source in ('FF','FINNHUB'):
+                try:
+                    if source == 'FF':
+                        resp = requests.get(CALENDAR,timeout=5)
+                        if resp.status_code == 429:
+                            delay = max(delay,int(resp.headers.get('Retry-After','300')))
+                            print('CALENDAR_LIMIT',delay)
+                            continue
+                        resp.raise_for_status()
+                        events = resp.json()
+                    else:
+                        events = market_sources.secondary(now)
+                    if event_gate(events,'USD',now)=='CALENDAR_UNKNOWN':
+                        continue
+                    _cache = (clock+900,events)
+                    _source = source
+                    if _calendar_file:
+                        save_calendar(_calendar_file,events)
+                    print('CALENDAR_SOURCE',source,len(events))
+                    break
+                except (requests.RequestException,ValueError,TypeError,KeyError,AttributeError,OverflowError):
+                    continue
+            else:
+                _cache = (clock+delay,None)
+                _source = 'NONE'
+                print('CALENDAR_SOURCE NONE')
+        return _cache[1] or []
+
+
+def calendar_gate(symbol, file=None):
+    try:
+        now = datetime.now(UTC)
+        events = snapshot(file)
+        if event_gate(events,symbol,now)=='NEWS':
+            return 'NEWS'
+        if file and event_gate(market_sources.labor_events(),symbol,now)=='NEWS':
+            return 'NEWS'
+        # An incomplete calendar can block but cannot grant permission.
+        for code in (symbol[:3],symbol[3:6]):
+            if code and event_gate([e for e in events if e['country']==code],symbol,now)!='CLEAR':
+                return 'CALENDAR_UNKNOWN'
+        return 'CLEAR'
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        return 'CALENDAR_UNKNOWN'

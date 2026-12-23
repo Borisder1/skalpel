@@ -3,6 +3,8 @@ from contextlib import closing
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from datetime import datetime, timezone
 import json
+import market_sources
+import os
 import math
 from pathlib import Path
 import sqlite3
@@ -125,6 +127,15 @@ def scan(db,sym,now,info,rows,frames,submit,calendar_file):
             print('FX_DEMO',sym,'ERROR',type(exc).__name__)
 
 
+    if submit and session(finished):
+        mid=(float(quote['ask1Price'])+float(quote['bid1Price']))/2
+        diagnostics['kraken']=market_sources.reference(sym,mid,finished/1000)
+        print('FX_REFERENCE',sym,json.dumps(diagnostics['kraken']))
+        with db:
+            db.execute('UPDATE details191 SET data=? WHERE symbol=? AND bucket=?',
+                       (json.dumps(diagnostics),sym,bucket))
+
+
 def cycle(db,now,submit=None,cache=None,calendar_file=None):
     schema(db)
     with db:
@@ -172,12 +183,24 @@ def cycle(db,now,submit=None,cache=None,calendar_file=None):
 def run(directory,submit=None):
     calendar_file=restore_calendar(directory)
     if submit:
+        print("V19.2 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
         print("FX_CALENDAR", {symbol:calendar_gate(symbol,calendar_file) for symbol in FX})
     cache={}
+    startup=True
     while True:
         try:
             with closing(sqlite3.connect(Path(directory)/'fx_paper.db',timeout=.25)) as db:
                 cycle(db,int(time.time()*1000),submit,cache,calendar_file)
+                if startup and submit and not cache:
+                    # An existing bucket was already handled. Test references without replaying signals.
+                    for sym in FX:
+                        try:
+                            q=public("tickers",dict(category="linear",symbol=sym))[0]
+                            mid=(float(q["bid1Price"])+float(q["ask1Price"]))/2
+                            print("FX_REFERENCE",sym,json.dumps(market_sources.reference(sym,mid,time.time())))
+                        except Exception as exc:
+                            print("FX_REFERENCE",sym,type(exc).__name__)
+                startup=False
         except Exception as exc:
             print('FX_RETRY',type(exc).__name__)
         time.sleep(120)
