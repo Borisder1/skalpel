@@ -9,7 +9,7 @@ import sqlite3
 import time
 from zoneinfo import ZoneInfo
 
-from fx_signals import patterns, basket, calendar_gate
+from fx_signals import patterns, basket, calendar_gate, restore_calendar
 from minute_lab import public, work, schema, compare
 from strategy_diagnostics import M15, quality
 
@@ -83,7 +83,7 @@ def plan(info,rows,ticker,now,risk=10.,cap=3000., *, pattern="FX_SWEEP", diagnos
                       funding_hint=ticker.get('fundingRate'))
 
 
-def scan(db,sym,now,info,rows,frames,submit):
+def scan(db,sym,now,info,rows,frames,submit,calendar_file):
     quote=public('tickers',dict(category='linear',symbol=sym))[0]
     finished=int(time.time()*1000)
     if finished//M15!=now//M15:
@@ -96,7 +96,7 @@ def scan(db,sym,now,info,rows,frames,submit):
         if ctx:
             samples.append(ctx)
     metrics=basket(frames,FX).get(sym,{})
-    news=calendar_gate(sym) if submit and session(finished) else 'OFF'
+    news=calendar_gate(sym,calendar_file) if submit and session(finished) else 'OFF'
     diagnostics.update(metrics,news=news,patterns=list(candidates))
     bucket=rows[-1][0]
     with db:
@@ -125,7 +125,7 @@ def scan(db,sym,now,info,rows,frames,submit):
             print('FX_DEMO',sym,'ERROR',type(exc).__name__)
 
 
-def cycle(db,now,submit=None,cache=None):
+def cycle(db,now,submit=None,cache=None,calendar_file=None):
     schema(db)
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS samples(symbol TEXT,birth TEXT,side TEXT,
@@ -159,7 +159,7 @@ def cycle(db,now,submit=None,cache=None):
         for sym,rows in frames.items():
             if sym not in done:
                 try:
-                    scan(db,sym,now,cache[sym][1],rows,frames,submit)
+                    scan(db,sym,now,cache[sym][1],rows,frames,submit,calendar_file)
                 except Exception as exc:
                     print('FX_SKIP',sym,type(exc).__name__)
     with db:
@@ -170,13 +170,14 @@ def cycle(db,now,submit=None,cache=None):
 
 
 def run(directory,submit=None):
+    calendar_file=restore_calendar(directory)
     if submit:
-        print("FX_CALENDAR", {symbol:calendar_gate(symbol) for symbol in FX})
+        print("FX_CALENDAR", {symbol:calendar_gate(symbol,calendar_file) for symbol in FX})
     cache={}
     while True:
         try:
             with closing(sqlite3.connect(Path(directory)/'fx_paper.db',timeout=.25)) as db:
-                cycle(db,int(time.time()*1000),submit,cache)
+                cycle(db,int(time.time()*1000),submit,cache,calendar_file)
         except Exception as exc:
             print('FX_RETRY',type(exc).__name__)
         time.sleep(120)

@@ -3,6 +3,8 @@ from datetime import datetime, timezone, timedelta
 from statistics import correlation, StatisticsError
 from zoneinfo import ZoneInfo
 import math
+import json
+from pathlib import Path
 import time
 
 import requests
@@ -12,6 +14,29 @@ NY = ZoneInfo("America/New_York")
 UTC = timezone.utc
 CALENDAR = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 _cache = (0, None)
+
+
+def restore_calendar(directory):
+    global _cache
+    file = Path(directory)/"fx_calendar191.json"
+    try:
+        age = time.time()-file.stat().st_mtime
+        if 0 <= age < 900:
+            events = json.loads(file.read_text(encoding="utf-8"))
+            if isinstance(events,list) and events:
+                _cache = (time.monotonic()+900-age,events)
+    except (OSError,ValueError):
+        pass
+    return file
+
+
+def save_calendar(file, events):
+    temp = file.with_suffix(".tmp")
+    try:
+        temp.write_text(json.dumps(events), encoding="utf-8")
+        temp.replace(file)
+    except OSError:
+        print("FX_CALENDAR_CACHE_WRITE_FAILED")
 
 
 def patterns(closed):
@@ -93,15 +118,24 @@ def event_gate(events, symbol, now):
     return "CLEAR" if current else "CALENDAR_UNKNOWN"
 
 
-def calendar_gate(symbol):
+def calendar_gate(symbol, file=None):
     global _cache
     clock = time.monotonic()
     try:
         if clock >= _cache[0]:
             _cache = (clock+300, None)
             resp = requests.get(CALENDAR,timeout=5)
+            if resp.status_code == 429:
+                delay = int(resp.headers.get("Retry-After","300"))
+                _cache = (clock+max(delay,300), None)
+                return "CALENDAR_UNKNOWN"
             resp.raise_for_status()
-            _cache = (clock+900, resp.json())
+            events = resp.json()
+            if event_gate(events,symbol,datetime.now(UTC)) == "CALENDAR_UNKNOWN":
+                return "CALENDAR_UNKNOWN"
+            _cache = (clock+900, events)
+            if file:
+                save_calendar(file,events)
         return event_gate(_cache[1],symbol,datetime.now(UTC))
-    except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError):
+    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return "CALENDAR_UNKNOWN"
