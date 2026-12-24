@@ -1631,6 +1631,12 @@ def run_bot():
     print("FX_MODE", "DEMO_GUARDED" if fx_demo.enabled(protection,startup_config) else "PAPER",
           "max_positions=1 risk_cap=10")
     minute_lab.start_worker(lab, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, lambda: forex_lab.run(_data_dir,submit_fx))
+    try:
+        import research194
+        research194.start(_data_dir)
+    except Exception as exc:
+        research194 = None
+        print("RESEARCH194_DISABLED", type(exc).__name__)
     cycle_index = 0
     filter_manager = AdaptiveFilterManager()
     clock = CandleClock()
@@ -1642,7 +1648,7 @@ def run_bot():
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V19.3 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V19.4 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -2831,8 +2837,14 @@ def run_bot():
                 shadow193.enqueue(bucket,shadow_batch)
             except Exception as exc:
                 print("SHADOW193_QUEUE_ERROR",type(exc).__name__)
+        if research194 is not None:
+            try:
+                research194.observe(bucket, data_15m, live_pos_for_pool, len(cycle_symbols),
+                                    cycle_scanned, funnel.outcome, api_errors, cycle_rate_limits)
+            except Exception as exc:
+                print("RESEARCH194_ERROR", type(exc).__name__)
         if api_alert.due(not healthy or cycle_rate_limits > 0):
-            send_telegram_message(f"⚠️ SKALPEL V19.3 · 3 проблемні цикли поспіль. "
+            send_telegram_message(f"⚠️ SKALPEL V19.4 · 3 проблемні цикли поспіль. "
                                   f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
                                   f"ліміти {cycle_rate_limits}, режим {regime_name}")
         print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,
