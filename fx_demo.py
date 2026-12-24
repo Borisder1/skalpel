@@ -43,6 +43,8 @@ def check_account(ex, cfg, positions, orders, ledger):
 
 
 def enter(ex, cfg, info, rows, signal, budget, cap):
+    if signal.get("shadow") or str(signal.get("pattern","")).startswith("FX20_"):
+        return "RESEARCH_ONLY"
     if not enabled(ex,cfg) or signal["news"] != "CLEAR":
         return "DISABLED"
     raw = info["symbol"]

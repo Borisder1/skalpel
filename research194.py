@@ -9,6 +9,9 @@ import threading
 import time
 
 import context194
+import racer20
+import review20
+import panel20
 import replay194
 from market_transport import PACER
 from minute_lab import public
@@ -38,7 +41,7 @@ def observe(bucket, data, positions, total, scanned, outcomes, errors, limits):
         print('RESEARCH194_BUSY')
 
 
-def history(symbol, end):
+def history(symbol, end, capture=None):
     if end % DAY or end > int(time.time()*1000):
         raise ValueError('expected completed UTC day')
     rows = []
@@ -56,7 +59,10 @@ def history(symbol, end):
         cursor = stop
         if cursor < end:
             time.sleep(1.5)
-    return replay194.run(rows)
+    result = replay194.run(rows)
+    if capture is not None:
+        capture[symbol] = rows
+    return result
 
 
 def dashboard(state):
@@ -90,7 +96,7 @@ def _write(path, content):
     tmp.replace(path)
 
 
-def _worker(root):
+def _worker(root, ledger, cfg):
     path = root/'research194.json'
     state = {}
     try:
@@ -98,6 +104,16 @@ def _worker(root):
         state = {k:v for k,v in cached.items() if k in WATCH and 'ranking' in v['data'] and 'utc' in v}
     except (OSError,ValueError,TypeError,KeyError,AttributeError):
         pass
+    try:
+        cache = json.loads((root/'paths20.json').read_text())
+        if not isinstance(cache,dict):
+            cache = {}
+    except (OSError,ValueError):
+        cache = {}
+    captured = {}
+    horizon = None
+    reviewed = 0.
+    announced = False
     last = None
     retry = {}
 
@@ -113,6 +129,8 @@ def _worker(root):
                 bucket, candles, positions, report = _inbox.get(timeout=5)
                 record('QUALITY194',report)
                 dirty = True
+                risk = review20.portfolio(positions,cfg['risk_cap'])
+                record('PORTFOLIO20',risk)
                 if bucket != last and bucket == int(time.time()*1000)//900000*900000:
                     last = bucket
                     record('CORR194',context194.correlations(candles,positions))
@@ -123,24 +141,65 @@ def _worker(root):
             except Empty:
                 pass
             day = int(time.time()*1000)//DAY*DAY
+            if horizon != day:
+                horizon = day
+                captured.clear()
+                retry.clear()
+            if time.monotonic()>=reviewed:
+                reviewed = time.monotonic()+120
+                try:
+                    demo = review20.report(root,ledger,cache,
+                              PACER.interval<=.25 and PACER.pause<=time.monotonic())
+                    state['DEMO20'] = dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),data=demo)
+                    record('DRIFT20',demo['drift'])
+                    for market,file in [('CRYPTO','strategy_lab_v1.db'),('FX','fx_paper.db')]:
+                        try:
+                            record('PAIRED20_'+market,review20.forward(root/file))
+                        except Exception as exc:
+                            print('PAIRED20_SKIP',market,type(exc).__name__)
+                    _write(root/'paths20.json',json.dumps(cache))
+                    dirty = True
+                except Exception as exc:
+                    print('DEMO20_SKIP',type(exc).__name__)
             for symbol in WATCH:
-                if (state.get(symbol,{}).get('data',{}).get('end_ms') == day
+                if (symbol in captured
                         or retry.get(symbol,0)>time.monotonic()):
                     continue
                 try:
-                    record(symbol,dict(history(symbol,day),end_ms=day))
+                    record(symbol,dict(history(symbol,day,captured),end_ms=day))
                     dirty = True
                 except Exception as exc:
                     retry[symbol] = time.monotonic()+900
                     print('REPLAY194_DEFER',symbol,type(exc).__name__)
                 break
+            if 'BTCUSDT' in captured:
+                for symbol,rows in captured.items():
+                    key = 'RACER20_'+symbol
+                    if state.get(key,{}).get('data',{}).get('end_ms')==day or retry.get(key,0)>time.monotonic():
+                        continue
+                    try:
+                        result = racer20.run(rows,captured['BTCUSDT'],cfg)
+                        record(key,dict(result,end_ms=day))
+                        dirty = True
+                    except Exception as exc:
+                        print('RACER20_SKIP',symbol,type(exc).__name__)
+                        retry[key]=time.monotonic()+3600
+                    break
             if dirty:
                 _write(path,json.dumps(state))
-                _write(root/'research194.html',dashboard(state))
+                _write(root/'research194.html',dashboard({k:v for k,v in state.items() if k!='DEMO20'}))
+                _write(root/'panel20.html',panel20.render(state))
+                if not announced:
+                    print('PANEL20_READY')
+                    announced = True
         except Exception as exc:
             print('RESEARCH194_RETRY',type(exc).__name__)
             time.sleep(5)
 
 
-def start(root):
-    threading.Thread(target=_worker,args=(Path(root),),daemon=True,name='research194').start()
+def start(root, ledger, config):
+    keys = ('liq_lookback','adx_adaptive_window','adx_adaptive_factor','sl_atr_mult','tp1_rr','tp2_rr')
+    cfg = {k:config[k] for k in keys if k in config}
+    # Warning threshold only. No configuration or credential objects cross this boundary.
+    cfg['risk_cap'] = float(config.get('allocated_capital_usd',30000))*.01
+    threading.Thread(target=_worker,args=(Path(root),ledger,cfg),daemon=True,name='research194').start()

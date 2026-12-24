@@ -1,0 +1,60 @@
+"""Offline dashboard. All labels and observations are rendered as text."""
+import json
+
+
+def render(state):
+    data = json.dumps(state,allow_nan=False).replace('<',r'\u003c')
+    return PAGE.replace('DATA20',data)
+
+
+PAGE = """<!doctype html><html lang="uk"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>SKALPEL · 20</title>
+<style>
+*{box-sizing:border-box}body{background:#07141e;color:#e3edf6;font:15px system-ui;margin:auto;max-width:1180px;padding:3vw}
+h1{font-size:clamp(26px,4vw,47px);letter-spacing:-.04em;margin:.4em 0}h2{font-size:19px}
+b,.pos{color:#60edd1}.neg{color:#ffa07e}small,p,th{color:#a5bed0;font-weight:400}
+section,article{background:#102533;border:1px solid #264251;border-radius:16px;padding:18px;margin:12px 0;overflow:auto}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:10px}
+article b{display:block;font-size:23px;margin-top:8px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:10px;text-align:right;white-space:nowrap;border-bottom:1px solid #264251}td:first-child,th:first-child{text-align:left}
+select,input{font:inherit;background:#17394b;color:white;border:1px solid #396273;padding:8px;border-radius:8px;max-width:100%}
+canvas{width:100%;height:145px}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+</style><b>SKALPEL　/　V20　 •　 BYBIT DEMO</b><h1>Результати та ризик</h1>
+<p id="time"></p><main id="cards"></main>
+<section><h2>Підтверджені угоди · USDT</h2>
+<input id="search" placeholder="Пошук пари" aria-label="Пошук пари">
+<select id="side" aria-label="Напрям"><option value="">Обидва напрями</option><option>LONG</option><option>SHORT</option></select>
+<p id="total"></p><canvas width="1200" height="200" id="chart"></canvas>
+<p>Накопичений PnL за часом закриття. У графік входять лише записи з відомим часом закриття. MFE та MAE враховують тільки повні хвилини угоди.</p><div id="trades"></div></section>
+<section><h2>Racer · історична симуляція M15</h2>
+<select id="coin" aria-label="Актив"></select><p id="sample"></p><div id="variants"></div>
+<p>Однакові входи, окремі навчальні й контрольні вікна. 7,5 б.п. на сторону, без funding та історичних оцінок AI. Варіанти не виставляють ордерів.</p></section>
+<section><h2>Діагностика</h2><div id="details"></div></section>
+<script>
+const data=DATA20;
+const el=id=>document.getElementById(id), get=k=>data[k]?.data||{}, fmt=x=>Number.isFinite(x)?x.toFixed(2):'—';
+function add(parent,tag,text){let e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+function grid(id,labels,rows){let host=el(id);host.replaceChildren();let t=add(host,'table',''),h=add(t,'tr','');
+labels.forEach(x=>add(h,'th',x));for(let row of rows){let r=add(t,'tr','');row.forEach(x=>add(r,'td',x??'—'))}}
+let quality=get('QUALITY194'),risk=get('PORTFOLIO20'),demo=get('DEMO20');
+el('time').textContent='Приватний знімок · UTC · '+(data.DEMO20?.utc||'Очікуємо журнал')+' · до 100 останніх закритих угод за часом входу';
+for(let [k,v] of [['Сканер, %',fmt(quality.coverage_pct)],['Позиції',risk.n],['Оцінений ризик, USDT',fmt(risk.known_usdt)],['Стан ризику',risk.status],['Динаміка крипти',demo.drift?.crypto?.status]]){
+let a=add(el('cards'),'article',k);add(a,'b',v??'—')}
+function update(){
+let rows=(demo.trades||[]).filter(r=>r.symbol.includes(el('search').value.toUpperCase())&&r.direction.includes(el('side').value));
+grid('trades',['Пара','Вхід UTC','Напрям','PnL','MFE, R','MAE, R','M1'],rows.map(r=>[r.symbol.split('/')[0],new Date(r.opened_ms).toISOString().slice(0,16).replace('T',' '),r.direction,fmt(r.pnl),fmt(r.path?.mfe),fmt(r.path?.mae),r.path?.state]));
+let a=[0],peak=0,dd=0;rows.filter(r=>r.closed).sort((x,y)=>x.closed-y.closed).forEach(r=>{let v=a[a.length-1]+r.pnl;a.push(v);peak=Math.max(v,peak);dd=Math.max(dd,peak-v)});
+el('total').textContent=rows.length+' угод  •  PnL '+(rows.length?fmt(rows.reduce((n,r)=>n+r.pnl,0)):'—')+'  •  На графіку '+(a.length-1)+'  •  Просадка '+(a.length>1?fmt(dd):'—');
+let ctx=el('chart').getContext('2d'),hi=Math.max(...a),lo=Math.min(...a),y=v=>180-160*(v-lo)/(hi-lo||1);
+ctx.clearRect(0,0,1200,200);ctx.strokeStyle='#53768d';ctx.beginPath();ctx.moveTo(0,y(0));ctx.lineTo(1200,y(0));ctx.stroke();
+ctx.beginPath();a.forEach((v,i)=>ctx.lineTo(i*1198/Math.max(1,a.length-1),y(v)));ctx.strokeStyle='#60edd1';ctx.lineWidth=3;ctx.stroke()}
+el('search').oninput=el('side').onchange=update;update();
+for(let k of Object.keys(data)){if(k.startsWith('RACER20_'))add(el('coin'),'option',k.slice(8));
+if(k!=='DEMO20'){let d=add(el('details'),'details','');add(d,'summary',k+' · '+data[k].utc);add(d,'pre',JSON.stringify(get(k),null,2))}}
+function compare(){let d=get('RACER20_'+el('coin').value);
+el('sample').textContent=d.level?d.level+' · '+d.bars+' свічок · '+d.births+' сигналів ядра':'Очікуємо дані';
+grid('variants',['Вихід','Навчання N','Середнє R','Контроль N','Середнє R','Просадка R','Неоднозначні'],Object.entries(d.exits||{}).map(([k,r])=>[k,r.train.n,fmt(r.train.mean_r),r.test.n,fmt(r.test.mean_r),fmt(r.test.sequence_dd_r),r.test.ambiguous]))}
+el('coin').onchange=compare;compare();
+</script></html>"""
