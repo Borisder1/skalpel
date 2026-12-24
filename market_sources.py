@@ -132,3 +132,25 @@ def probe_calendar():
         return {'status':'NETWORK_ERROR'}
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
         return {'status':'INVALID_RESPONSE'}
+
+
+def probe_quote():
+    """Compare a quote with calendar access without logging credentials or bodies."""
+    token = os.getenv('FINNHUB_API_KEY')
+    if not token:
+        return dict(status='NOT_CONFIGURED')
+    if (not token.isascii() or not token.isprintable() or ' ' in token
+            or token.startswith(('http:', 'https:', '"', "'", 'FINNHUB_API_KEY='))):
+        return dict(status='CHECK_FORMAT')
+    try:
+        res = requests.get('https://finnhub.io/api/v1/quote',
+                           headers={'X-Finnhub-Token':token}, params={'symbol':'AAPL'},
+                           timeout=5, allow_redirects=False)
+        if res.status_code != 200:
+            return dict(status='HTTP_ERROR', code=res.status_code)
+        price = float(res.json()['c'])
+        return dict(status='DATA' if 0 < price < float('inf') else 'EMPTY')
+    except requests.RequestException:
+        return dict(status='NETWORK_ERROR')
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return dict(status='INVALID_RESPONSE')

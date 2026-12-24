@@ -44,6 +44,8 @@ def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80, errors=Non
             if r.status_code == 200:
                 data = r.json()
                 if data.get("retCode") == 0:
+                    if data.get("result", {}).get("symbol", market_id) != market_id:
+                        raise ValueError("unexpected kline symbol")
                     raw_list = data.get("result", {}).get("list", [])
                     if raw_list:
                         ohlcv = [
@@ -161,7 +163,8 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
     from functools import partial
     timings = []
     fetch = partial(_fetch_kline_direct, timings=timings)
-    deadline = time.monotonic()+40
+    budget = len(symbols) * len(timeframes_and_limits) * PACER.interval + 8
+    deadline = time.monotonic() + min(65, max(40, budget))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         tasks = {pool.submit(load, sym, tf, min(int(limit), 500), fetch,
                              errors, deadline): (sym, tf)

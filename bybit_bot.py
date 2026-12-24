@@ -1631,6 +1631,12 @@ def run_bot():
     print("FX_MODE", "DEMO_GUARDED" if fx_demo.enabled(protection,startup_config) else "PAPER",
           "max_positions=1 risk_cap=10")
     minute_lab.start_worker(lab, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, lambda: forex_lab.run(_data_dir,submit_fx))
+    try:
+        import research194
+        research194.start(_data_dir)
+    except Exception as exc:
+        research194 = None
+        print("RESEARCH194_DISABLED", type(exc).__name__)
     cycle_index = 0
     filter_manager = AdaptiveFilterManager()
     clock = CandleClock()
@@ -1642,7 +1648,7 @@ def run_bot():
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V19.3 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V19.4 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -1683,6 +1689,7 @@ def run_bot():
     # V17.0: Дієве охолодження напрямку від Reflection Agent + чесний контроль РЕАЛЬНИХ угод (без VIRTUAL_*)
     _dir_cooldown_until = {"LONG": 0.0, "SHORT": 0.0}
     _refl_thresh_bump = {"val": 0.0, "until": 0.0}
+    _reflection_logged = False
     _chop_throttle_until = 0.0
     def _check_recent_wr():
         """V17.0: Перевіряє лише РЕАЛЬНІ угоди за 2 години — тротлить тільки якщо >=5 реальних угод І сумарний PnL <= -$180."""
@@ -1797,31 +1804,29 @@ def run_bot():
         try:
             import pnl_tracker
             import reflection_agent
-            consec_losses = pnl_tracker.get_consecutive_losses()
-            if consec_losses >= 3:
-                total_trades = len(pnl_tracker.load_stats().get("trades", []))
-                last_reflected_count = getattr(reflection_agent, "_last_reflected_count", 0)
-                
-                # Check if we have new closed trades since the last reflection
-                if total_trades > last_reflected_count:
-                    ctx = pnl_tracker.get_recent_trades_context(limit=consec_losses)
-                    reflection_agent._last_reflected_count = total_trades
-                    analysis = reflection_agent.ask_kimi_reflection(ctx)
-                    regime = analysis.get("regime", "UNKNOWN")
-                    rec = analysis.get("recommendation", "")
-                    b_dir = analysis.get("block_direction")
-                    c_sec = int(analysis.get("cooldown_sec", 0) or 0)
-                    t_bump = float(analysis.get("threshold_bump", 0.0) or 0.0)
-                    if b_dir in ("LONG", "SHORT") and c_sec > 0:
-                        _dir_cooldown_until[b_dir] = time.time() + c_sec
-                    if t_bump > 0 and c_sec > 0:
-                        _refl_thresh_bump["val"] = t_bump
-                        _refl_thresh_bump["until"] = time.time() + c_sec
-                    msg = f"🧠 <b>AI Рефлексія V17.0 (Серія збитків: {consec_losses})</b>\nРинок: <b>{regime}</b>\nДія: {rec}"
-                    print(msg)
-                    send_telegram_message(msg)
-        except Exception as e_refl:
-            print(f"[{datetime.now()}] ⚠️ Помилка виклику Reflection Agent: {e_refl}")
+            stats = pnl_tracker.load_stats()
+            with db.get_db_conn() as conn:
+                guard, signal = reflection_agent.persistent_guard(conn, stats, time.time())
+            _dir_cooldown_until = guard["until"]
+            _refl_thresh_bump = guard["bump"]
+            if signal or not _reflection_logged:
+                print("REFLECTION193", "NEW" if signal else "RESTORED",
+                      json.dumps(dict(until=_dir_cooldown_until, bump=_refl_thresh_bump)))
+                _reflection_logged = True
+        except Exception as exc:
+            print("REFLECTION193_UNAVAILABLE", type(exc).__name__)
+            # Do not scan for entries without verified state. The independent
+            # position monitor keeps managing stops and closes.
+            time.sleep(10)
+            continue
+        if signal:
+            try:
+                send_telegram_message(
+                    f"🛡️ <b>SKALPEL Demo · серія збитків {signal['losses']}</b>\n"
+                    f"Пауза {signal['block_direction'] or 'лише для низьких оцінок'} · "
+                    f"{signal['cooldown_sec']//60} хв · поріг +{signal['threshold_bump']:.2f}")
+            except Exception as exc:
+                print("REFLECTION193_NOTIFY",type(exc).__name__)
 
         def process_pending_confirmations():
             """Швидка обробка pending сигналів без очікування завершення всього циклу сканування."""
@@ -2832,8 +2837,14 @@ def run_bot():
                 shadow193.enqueue(bucket,shadow_batch)
             except Exception as exc:
                 print("SHADOW193_QUEUE_ERROR",type(exc).__name__)
+        if research194 is not None:
+            try:
+                research194.observe(bucket, data_15m, live_pos_for_pool, len(cycle_symbols),
+                                    cycle_scanned, funnel.outcome, api_errors, cycle_rate_limits)
+            except Exception as exc:
+                print("RESEARCH194_ERROR", type(exc).__name__)
         if api_alert.due(not healthy or cycle_rate_limits > 0):
-            send_telegram_message(f"⚠️ SKALPEL V19.3 · 3 проблемні цикли поспіль. "
+            send_telegram_message(f"⚠️ SKALPEL V19.4 · 3 проблемні цикли поспіль. "
                                   f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
                                   f"ліміти {cycle_rate_limits}, режим {regime_name}")
         print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,
