@@ -195,7 +195,8 @@ def research_patterns(closed):
     slow = sum(prices)/50
     _,op,hi,lo,price = closed[-1][:5]
     prior = closed[-33:-1]
-    result = {}
+    from entry21 import opening_retest
+    result = opening_retest(closed)
     if slow<fast and lo<=fast<price and price>op:
         result['FX20_TREND'] = 1
     elif slow>fast and hi>=fast>price and price<op:

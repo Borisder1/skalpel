@@ -9,6 +9,8 @@ import threading
 import time
 
 import context194
+import history21
+import entry21
 import racer20
 import review20
 import panel20
@@ -110,7 +112,8 @@ def _worker(root, ledger, cfg):
             cache = {}
     except (OSError,ValueError):
         cache = {}
-    captured = {}
+    done = set()
+    btc = None
     horizon = None
     reviewed = 0.
     # Give the first scanner batch priority and separate historical page bursts.
@@ -145,7 +148,11 @@ def _worker(root, ledger, cfg):
             day = int(time.time()*1000)//DAY*DAY
             if horizon != day:
                 horizon = day
-                captured.clear()
+                done.clear()
+                btc = None
+                for stale in list(state):
+                    if stale.startswith(('ENTRY21_','RACER20_')) or stale in WATCH:
+                        state.pop(stale)
                 retry.clear()
             if time.monotonic()>=reviewed:
                 reviewed = time.monotonic()+120
@@ -159,43 +166,52 @@ def _worker(root, ledger, cfg):
                     for market,file in [('CRYPTO','strategy_lab_v1.db'),('FX','fx_paper.db')]:
                         try:
                             record('PAIRED20_'+market,review20.forward(root/file))
+                            record('FORWARD21_'+market,entry21.forward(root/file,market=='FX'))
                         except Exception as exc:
                             print('PAIRED20_SKIP',market,type(exc).__name__)
                     _write(root/'paths20.json',json.dumps(cache))
                     dirty = True
                 except Exception as exc:
                     print('DEMO20_SKIP',type(exc).__name__)
-            for symbol in WATCH:
-                if (time.monotonic()<next_history or PACER.interval>.25 or PACER.pause>time.monotonic()):
+            for symbol in history21.UNIVERSE:
+                now=time.monotonic()
+                if now<next_history or PACER.interval>.4 or PACER.pause>now:
                     break
-                if (symbol in captured
-                        or retry.get(symbol,0)>time.monotonic()):
+                if symbol in done or retry.get(symbol,0)>now:
                     continue
-                next_history = time.monotonic()+35
+                # A page may fail. Keep all earlier validated pages for the next attempt.
+                next_history=now+5
                 try:
-                    record(symbol,dict(history(symbol,day,captured),end_ms=day))
-                    dirty = True
+                    rows=history21.advance(root/'archive21.db',symbol,day,public)
+                    if rows is None:
+                        break
+                    if symbol=='BTCUSDT':
+                        btc=rows
+                    if btc is None:
+                        retry[symbol]=now+60
+                        break
+                    if symbol in WATCH:
+                        record(symbol,dict(replay194.run(rows[-5304:]),end_ms=day))
+                    paired={}
+                    result=racer20.run(rows,btc,cfg,paired=paired)
+                    record('RACER20_'+symbol,dict(result,end_ms=day))
+                    paired.update(bars=len(rows),end_ms=day)
+                    # Keep full period tables in the private file and bound log size.
+                    key='ENTRY21_'+symbol
+                    state[key]=dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),data=paired)
+                    print(key,json.dumps(dict(counts=paired['counts'],groups=paired['groups'])))
+                    done.add(symbol)
+                    dirty=True
                 except Exception as exc:
-                    retry[symbol] = time.monotonic()+(120 if isinstance(exc,TimeoutError) else 900)
-                    print('REPLAY194_DEFER',symbol,type(exc).__name__)
+                    retry[symbol]=time.monotonic()+120
+                    print('ARCHIVE21_DEFER',symbol,type(exc).__name__)
                 break
-            if 'BTCUSDT' in captured:
-                for symbol,rows in captured.items():
-                    key = 'RACER20_'+symbol
-                    if state.get(key,{}).get('data',{}).get('end_ms')==day or retry.get(key,0)>time.monotonic():
-                        continue
-                    try:
-                        result = racer20.run(rows,captured['BTCUSDT'],cfg)
-                        record(key,dict(result,end_ms=day))
-                        dirty = True
-                    except Exception as exc:
-                        print('RACER20_SKIP',symbol,type(exc).__name__)
-                        retry[key]=time.monotonic()+3600
-                    break
             if dirty:
                 _write(path,json.dumps(state))
                 _write(root/'research194.html',dashboard({k:v for k,v in state.items() if k!='DEMO20'}))
-                _write(root/'panel20.html',panel20.render(state))
+                page=panel20.render(state)
+                _write(root/'panel20.html',page)
+                _write(root/'panel21.html',page)
                 if not announced:
                     print('PANEL20_READY')
                     announced = True

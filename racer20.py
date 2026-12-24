@@ -90,7 +90,7 @@ def compare(events, split):
     return {name:dict(train=stats(train,name),test=stats(test,name)) for name,*_ in EXITS}
 
 
-def run(rows, btc_rows, config, level=2):
+def run(rows, btc_rows, config, level=2, *, paired=None):
     bars,btc = _validated(rows),_validated(btc_rows)
     if len(bars)<1800 or len(bars)!=len(btc) or bars[0][0]!=btc[0][0]:
         raise ValueError('aligned M15 history required')
@@ -99,6 +99,9 @@ def run(rows, btc_rows, config, level=2):
     ladder = AdaptiveFilterManager.LADDER[level]
     cfg = policy(config,ladder)
     states = analyze_racer(df,htf,cfg)
+    if paired is not None:
+        from history21 import compare as compare_entries
+        paired.update(compare_entries(bars,states))
     counts, events, seen = Counter(), [], set()
     first = 1760
     split = first + (len(bars)-first)*7//10

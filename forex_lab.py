@@ -64,7 +64,7 @@ def plan(info,rows,ticker,now,risk=10.,cap=3000., *, pattern="FX_SWEEP", diagnos
         return 'SPREAD',None
     if abs((ask+bid)*.5/index-1)>.001:
         return 'BASIS',None
-    sign=(research_patterns(closed) if pattern.startswith('FX20_') else patterns(closed)).get(pattern)
+    sign=(research_patterns(closed) if pattern.startswith(('FX20_','FX21_')) else patterns(closed)).get(pattern)
     if not sign:
         return 'NO_SWEEP',None
     entry=ask if sign==1 else bid
@@ -134,6 +134,12 @@ def scan(db,sym,now,info,rows,frames,submit,calendar_file):
             print('FX20',sym,name,reason,news)
             if shadow and news=='CLEAR':
                 shadow.update(metrics,news=news,shadow=True)
+                from entry21 import features, session as session21
+                shadow['session21']=session21(bucket+M15)
+                try:
+                    shadow['entry21']=features(rows[:-1],shadow['side'])
+                except (ValueError,TypeError,ArithmeticError,KeyError):
+                    print('ENTRY21_INVALID',sym)
                 with db:
                     db.execute("""INSERT OR IGNORE INTO samples(symbol,birth,side,gate,start,stop,context)
                       VALUES(?,?,?,?,?,?,?)""",(sym[:-4]+'/USDT:USDT',str(rows[-2][0])+':'+name,
@@ -197,7 +203,7 @@ def cycle(db,now,submit=None,cache=None,calendar_file=None):
 def run(directory,submit=None):
     calendar_file=restore_calendar(directory)
     if submit:
-        print("V20.1 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
+        print("V21.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
         print("FX_CALENDAR", {symbol:calendar_gate(symbol,calendar_file) for symbol in FX})
     cache={}
     startup=True

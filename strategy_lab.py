@@ -255,6 +255,11 @@ class Lab:
                                        seed.get('wall'),seed.get('touches',0))
                     ctx.update(entry=entry, checks=seed.get('checks',{}), birth_metrics=seed.get('birth_metrics'), features=seed.get('features'), pattern=seed['pattern'], regime=seed['regime'],
                                tp1=float(tp1), tp2=float(tp2), atr=seed['atr'])
+                    try:
+                        from entry21 import features
+                        ctx['entry21']=features(rows[:-1],side)
+                    except (ValueError,TypeError,ArithmeticError,KeyError):
+                        print('ENTRY21_INVALID',sym)
                     db.execute("""INSERT OR IGNORE INTO samples
                         (symbol,birth,side,gate,start,stop,score,context) VALUES (?,?,?,?,?,?,?,?)""",
                         (sym,seed['birth'],side,gate,bucket+M15,stop,seed.get('score'),
