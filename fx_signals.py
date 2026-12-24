@@ -184,3 +184,27 @@ def calendar_gate(symbol, file=None):
         return 'CLEAR'
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
         return 'CALENDAR_UNKNOWN'
+
+
+def research_patterns(closed):
+    """Shadow only. Never add these to the execution patterns() mapping."""
+    if len(closed)<50:
+        return {}
+    prices = [b[4] for b in closed[-50:]]
+    fast = sum(prices[-12:])/12
+    slow = sum(prices)/50
+    _,op,hi,lo,price = closed[-1][:5]
+    prior = closed[-33:-1]
+    result = {}
+    if slow<fast and lo<=fast<price and price>op:
+        result['FX20_TREND'] = 1
+    elif slow>fast and hi>=fast>price and price<op:
+        result['FX20_TREND'] = -1
+    center = sum(b[4] for b in prior)/32
+    sigma = (sum((b[4]-center)**2 for b in prior)/32)**.5
+    if sigma>0 and abs(fast-slow)<.5*sigma:
+        if lo<center-2*sigma<price and price>op:
+            result['FX20_REVERT'] = 1
+        elif hi>center+2*sigma>price and price<op:
+            result['FX20_REVERT'] = -1
+    return result

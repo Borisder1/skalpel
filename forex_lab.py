@@ -11,7 +11,7 @@ import sqlite3
 import time
 from zoneinfo import ZoneInfo
 
-from fx_signals import patterns, basket, calendar_gate, restore_calendar
+from fx_signals import research_patterns, patterns, basket, calendar_gate, restore_calendar
 from minute_lab import public, work, schema, compare
 from strategy_diagnostics import M15, quality
 
@@ -64,7 +64,7 @@ def plan(info,rows,ticker,now,risk=10.,cap=3000., *, pattern="FX_SWEEP", diagnos
         return 'SPREAD',None
     if abs((ask+bid)*.5/index-1)>.001:
         return 'BASIS',None
-    sign=patterns(closed).get(pattern)
+    sign=(research_patterns(closed) if pattern.startswith('FX20_') else patterns(closed)).get(pattern)
     if not sign:
         return 'NO_SWEEP',None
     entry=ask if sign==1 else bid
@@ -127,6 +127,20 @@ def scan(db,sym,now,info,rows,frames,submit,calendar_file):
             print('FX_DEMO',sym,'ERROR',type(exc).__name__)
 
 
+    # Separate from samples passed to submit(), even if no live pattern fired.
+    try:
+        for name in research_patterns(rows[:-1]):
+            reason,shadow=plan(info,rows,quote,finished,pattern=name)
+            print('FX20',sym,name,reason,news)
+            if shadow and news=='CLEAR':
+                shadow.update(metrics,news=news,shadow=True)
+                with db:
+                    db.execute("""INSERT OR IGNORE INTO samples(symbol,birth,side,gate,start,stop,context)
+                      VALUES(?,?,?,?,?,?,?)""",(sym[:-4]+'/USDT:USDT',str(rows[-2][0])+':'+name,
+                              shadow['side'],name,bucket+M15,shadow['stop'],json.dumps(shadow,allow_nan=False)))
+    except Exception as exc:
+        print('FX20_SKIP',type(exc).__name__)
+
     if submit and session(finished):
         mid=(float(quote['ask1Price'])+float(quote['bid1Price']))/2
         diagnostics['kraken']=market_sources.reference(sym,mid,finished/1000)
@@ -183,7 +197,7 @@ def cycle(db,now,submit=None,cache=None,calendar_file=None):
 def run(directory,submit=None):
     calendar_file=restore_calendar(directory)
     if submit:
-        print("V19.4 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
+        print("V20.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
         print("FX_CALENDAR", {symbol:calendar_gate(symbol,calendar_file) for symbol in FX})
     cache={}
     startup=True
