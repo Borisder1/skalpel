@@ -290,7 +290,7 @@ DAY=86400000
 
 def daily(db,ledger,end):
     start=end-DAY
-    lines=['SKALPEL V20.0 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
+    lines=['SKALPEL V20.1 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
     counts=db.execute('SELECT sum(selected),sum(checked),sum(limits),sum(requests) FROM health19 WHERE bucket>=? AND bucket<?',
                       (start,end)).fetchone()
     if counts[0]:
@@ -366,7 +366,7 @@ def daily(db,ledger,end):
                     for key,v in shadow193.summary(secondary).items():
                         lines.append(f"{key} · накопичено {v['n']} · очікують {v['pending']} · середнє {v['mean'] if v['n'] else '—'}R")
     except (sqlite3.Error,ValueError,TypeError,KeyError):
-        lines.append('V20.0 · немає даних')
+        lines.append('V20.1 · немає даних')
     return '\n'.join(lines)
 
 

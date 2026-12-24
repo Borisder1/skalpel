@@ -113,6 +113,8 @@ def _worker(root, ledger, cfg):
     captured = {}
     horizon = None
     reviewed = 0.
+    # Give the first scanner batch priority and separate historical page bursts.
+    next_history = time.monotonic()+35
     announced = False
     last = None
     retry = {}
@@ -152,6 +154,8 @@ def _worker(root, ledger, cfg):
                               PACER.interval<=.25 and PACER.pause<=time.monotonic())
                     state['DEMO20'] = dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),data=demo)
                     record('DRIFT20',demo['drift'])
+                    print('CLOSES201',sum(r['closed'] is not None for r in demo['trades']),
+                          len(demo['trades']),sum('fee' in r for r in demo['trades']))
                     for market,file in [('CRYPTO','strategy_lab_v1.db'),('FX','fx_paper.db')]:
                         try:
                             record('PAIRED20_'+market,review20.forward(root/file))
@@ -162,14 +166,17 @@ def _worker(root, ledger, cfg):
                 except Exception as exc:
                     print('DEMO20_SKIP',type(exc).__name__)
             for symbol in WATCH:
+                if (time.monotonic()<next_history or PACER.interval>.25 or PACER.pause>time.monotonic()):
+                    break
                 if (symbol in captured
                         or retry.get(symbol,0)>time.monotonic()):
                     continue
+                next_history = time.monotonic()+35
                 try:
                     record(symbol,dict(history(symbol,day,captured),end_ms=day))
                     dirty = True
                 except Exception as exc:
-                    retry[symbol] = time.monotonic()+900
+                    retry[symbol] = time.monotonic()+(120 if isinstance(exc,TimeoutError) else 900)
                     print('REPLAY194_DEFER',symbol,type(exc).__name__)
                 break
             if 'BTCUSDT' in captured:

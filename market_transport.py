@@ -168,3 +168,15 @@ def next_scan_delay(normal, started_ms, finished_ms, errors):
     if finished_ms // M15 != started_ms // M15 and not (set(errors.values()) - {'STALE'}):
         return min(normal, 3)
     return normal
+
+
+def boundary_delay(now_ms, symbols, interval):
+    """Align the next public OHLCV batch. Never sleep inside the order supervisor."""
+    elapsed = now_ms % M15
+    settle = 2500
+    if elapsed < settle:
+        return (settle-elapsed)/1000
+    # Two frames per symbol, including a possible cold H4 cache.
+    budget = min(65000, math.ceil(1000 * (2*symbols*interval + 8)))
+    remaining = M15-elapsed
+    return (remaining+settle)/1000 if remaining <= budget else 0.
