@@ -72,6 +72,12 @@ def audit(row):
 
 
 def report(root, ledger, cache, allow_request=True):
+    try:
+        verified = json.loads((root/"demo_closes20.json").read_text())
+        if not isinstance(verified,dict):
+            verified = {}
+    except (OSError,ValueError):
+        verified = {}
     rows = read(ledger,"""SELECT symbol,opened_ms,direction,entry_price,stop_loss,
         initial_qty,initial_risk,pnl FROM trades WHERE confirmed=1 AND opened_ms>0
         AND initial_qty>0 AND pnl IS NOT NULL AND status IN ('WIN','LOSS','FLAT')
@@ -85,6 +91,7 @@ def report(root, ledger, cache, allow_request=True):
         groups['FX' if sym.split('/')[0] in ('EURUSD','GBPUSD','USDJPY') else 'crypto'].append(row)
         key = sym+'@'+str(row['opened_ms'])
         row['closed'] = times.get((sym,row['opened_ms']))
+        apply_verified(row,verified.get(key))
         if (allow_request and row['closed'] and row['closed']<=time.time()*1000
                 and cache.get(key,{}).get('retry',0)<=time.time() and
                 cache.get(key,{}).get('state') in (None,'missing','error')):
@@ -121,3 +128,21 @@ def forward(file):
             continue
     return {key:dict(n=len(v),base=round(mean(x for x,y in v),4),
                      early=round(mean(y for x,y in v),4)) for key,v in groups.items()}
+
+
+def apply_verified(row, verified):
+    """Prefer original reconciled timestamps. Never infer timestamps from log text."""
+    if not isinstance(verified,dict):
+        return
+    try:
+        closed = int(verified['closed'])
+        if (closed<=row['opened_ms'] or closed>time.time()*1000 or
+                (row['closed'] and closed!=row['closed']) or
+                not math.isclose(row['pnl'],float(verified['pnl']),abs_tol=1e-6,rel_tol=0)):
+            return
+        row['closed'] = closed
+        row['legs'] = int(verified['legs'])
+        if 'fee' in verified and math.isfinite(float(verified['fee'])):
+            row['fee'] = float(verified['fee'])
+    except (ValueError,TypeError,KeyError,OverflowError):
+        return
