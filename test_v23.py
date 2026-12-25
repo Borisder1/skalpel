@@ -110,3 +110,23 @@ class Discovery(TestCase):
                 lab.tick(now+3600000,fake,events.__setitem__)
             self.assertEqual(events['CATALOG23']['status'],'STALE')
             self.assertEqual(events['CATALOG23']['symbols'],['AUDJPYUSDT'])
+
+    def test_partial_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/'fx.db'
+            end=20000*STEP
+            u.update(f,'X',0,end,fake)
+            issues=[]
+            rows,complete=u.update(f,'X',0,end,lambda *_:[],issues=issues)
+            self.assertEqual((len(rows),complete,issues),(1000,False,['OLDER_PAGE_UNAVAILABLE']))
+            with self.assertRaises(ValueError):
+                u.update(f,'X',0,end+STEP,lambda *_:[],issues=[],defer_old=True)
+            rows,complete=u.update(f,'X',0,end+STEP,fake,defer_old=True)
+            self.assertEqual((len(rows),complete),(1001,False))
+
+    def test_two_panels(self):
+        import research194
+        import panel20
+        state={'LAB23_X':dict(utc='x',data=d.replay(bars(1000)))}
+        self.assertIn('LAB23_X',research194.dashboard(state))
+        self.assertIn('LAB23_X',panel20.render(state))

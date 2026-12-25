@@ -65,7 +65,7 @@ def candles(fetch,symbol,end,count):
     return rows
 
 
-def update(file,symbol,launch,end,fetch):
+def update(file,symbol,launch,end,fetch,*,defer_old=False,issues=None):
     """Refresh the latest closed bars, then fill backwards one page per turn."""
     floor = max(end-SIZE*STEP, (launch+STEP-1)//STEP*STEP)
     with closing(sqlite3.connect(file,timeout=.25)) as db:
@@ -76,7 +76,16 @@ def update(file,symbol,launch,end,fetch):
         missing = next((t for t in range(end-STEP,floor-1,-STEP) if t not in stamps),None)
         if missing is not None:
             count = min(1000,1+(missing-floor)//STEP)
-            rows = candles(fetch,symbol,missing+STEP,count)
+            rows = []
+            if not defer_old or missing == end-STEP:
+                try:
+                    rows = candles(fetch,symbol,missing+STEP,count)
+                except ValueError:
+                    # Reject bad latest quotes. An invalid older page must not
+                    # suppress a separately validated contiguous recent suffix.
+                    if missing == end-STEP or issues is None:
+                        raise
+                    issues.append('OLDER_PAGE_UNAVAILABLE')
             with db:
                 db.executemany('INSERT OR REPLACE INTO bars VALUES(?,?,?,?,?,?,?)',
                                ((symbol,*r) for r in rows))
@@ -108,6 +117,7 @@ class Universe:
         self.due = {}
         self.observed = {}
         self.tested = {}
+        self.resume = {}
 
     def tick(self,now,fetch,record):
         if now < self.next:
@@ -134,7 +144,13 @@ class Universe:
                                              self.due.get(s,0),s))
         self.due[symbol] = now+120000
         try:
-            rows,complete = update(self.file,symbol,self.symbols[symbol],end,fetch)
+            issues = []
+            paused = now < self.resume.get(symbol,0)
+            rows,complete = update(self.file,symbol,self.symbols[symbol],end,fetch,
+                                   defer_old=paused,issues=issues)
+            if issues:
+                self.resume[symbol] = now+6*3600000
+                paused = True
             if int(time.time()*1000)//STEP != end//STEP:
                 self.due[symbol] = now+5000
                 return
@@ -146,14 +162,14 @@ class Universe:
                     record('FX23_'+symbol,dict(asof=end,bars=len(rows),error=type(exc).__name__))
             # Initial short history is provisional. Replace it on completion, then daily.
             day = end//86400000
-            tag = (day,complete)
+            tag = (day,complete,paused,len(rows)//2000 if not complete else 0)
             if len(rows)>=400 and self.tested.get(symbol)!=tag:
                 record('LAB23_'+symbol, replay(rows,True))
                 self.tested[symbol] = tag
-            if complete:
+            if complete or paused:
                 self.due[symbol] = end+STEP+3000 if self.observed.get(symbol)==end else now+120000
             else:
                 self.due[symbol] = now+5000
-            record('ARCH23_'+symbol,dict(asof=end,bars=len(rows),complete=complete))
+            record('ARCH23_'+symbol,dict(asof=end,bars=len(rows),complete=complete,partial=paused))
         except Exception as exc:
             record('ARCH23_'+symbol,dict(asof=end,error=type(exc).__name__))

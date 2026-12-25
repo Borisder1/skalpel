@@ -84,7 +84,7 @@ def dashboard(state):
     for name, item in state.items():
         data = item['data']
         html.append('<section><b>'+escape(name)+'</b> · '+escape(item['utc']))
-        if 'ranking' in data:
+        if name in WATCH and 'ranking' in data:
             html.append('<table><tr><th>Правило<th>Угод<th>Середнє R<th>PF<th>Неоднозначні</tr>')
             for row in data['ranking'] + [dict(rule='Walk-forward', **data['selected'])]:
                 html.append('<tr>'+''.join('<td>'+escape(str(row[k] if row[k] is not None else '—'))+'</td>'
@@ -258,12 +258,15 @@ def _worker(root, ledger, cfg):
                 break
             if dirty:
                 _write(path,json.dumps(state))
-                _write(root/'research194.html',dashboard({k:v for k,v in state.items() if k!='DEMO20'}))
                 page=panel20.render(state)
                 _write(root/'panel20.html',page)
                 _write(root/'panel21.html',page)
                 _write(root/'panel22.html',page)
                 _write(root/'panel23.html',page)
+                try:
+                    _write(root/'research194.html',dashboard({k:v for k,v in state.items() if k!='DEMO20'}))
+                except Exception as exc:
+                    print('LEGACY194_SKIP',type(exc).__name__)
                 if not announced:
                     print('PANEL20_READY')
                     announced = True
