@@ -11,6 +11,8 @@ import time
 import context194
 import history21
 import study22
+import discovery23
+import universe23
 import entry21
 import racer20
 import review20
@@ -122,6 +124,8 @@ def _worker(root, ledger, cfg):
             cache = {}
     except (OSError,ValueError):
         cache = {}
+    universe = universe23.Universe(root)
+    universe.next = int(time.time()*1000)+35000
     done = set()
     btc = None
     horizon = None
@@ -168,6 +172,8 @@ def _worker(root, ledger, cfg):
                     if stale.startswith(('ENTRY21_','RACER20_','ABL22_')) or stale in WATCH:
                         state.pop(stale)
                 retry.clear()
+                for sym in history21.UNIVERSE:
+                    state.pop('LAB23_'+sym,None)
             if time.monotonic()>=reviewed:
                 reviewed = time.monotonic()+120
                 try:
@@ -201,6 +207,14 @@ def _worker(root, ledger, cfg):
                     dirty = True
                 except Exception as exc:
                     print('FX22_SKIP',type(exc).__name__)
+            if PACER.interval <= .4 and PACER.pause <= time.monotonic():
+                now_ms = int(time.time()*1000)
+                if now_ms >= universe.next:
+                    try:
+                        universe.tick(now_ms, public, record)
+                        dirty = True
+                    except Exception as exc:
+                        print('UNIVERSE23_SKIP',type(exc).__name__)
             for symbol in history21.UNIVERSE:
                 now=time.monotonic()
                 if now<next_history or PACER.interval>.4 or PACER.pause>now:
@@ -230,6 +244,10 @@ def _worker(root, ledger, cfg):
                     key='ENTRY21_'+symbol
                     state[key]=dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),data=paired)
                     print(key,json.dumps(dict(counts=paired['counts'],groups=paired['groups'])))
+                    try:
+                        record('LAB23_'+symbol,discovery23.replay(rows))
+                    except Exception as exc:
+                        print('DISCOVERY23_SKIP',symbol,type(exc).__name__)
                     done.add(symbol)
                     dirty=True
                 except Exception as exc:
@@ -245,6 +263,7 @@ def _worker(root, ledger, cfg):
                 _write(root/'panel20.html',page)
                 _write(root/'panel21.html',page)
                 _write(root/'panel22.html',page)
+                _write(root/'panel23.html',page)
                 if not announced:
                     print('PANEL20_READY')
                     announced = True

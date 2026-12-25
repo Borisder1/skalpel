@@ -11,7 +11,7 @@ import websocket
 
 import db_logger as db
 
-VERSION = "22.0"
+VERSION = "23.0"
 PRIVATE = "wss://stream-demo.bybit.com/v5/private"
 PUBLIC = "wss://stream.bybit.com/v5/public/linear"
 
