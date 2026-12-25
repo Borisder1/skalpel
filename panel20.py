@@ -124,7 +124,7 @@ el('source23').textContent='Приватний знімок · час UTC · о�
 el('catalog23').textContent='Каталог Bybit V5 · '+(catalog.status||'очікування')+' · '+fxlist.length+' FX · '+(data.CATALOG23?.utc||'');
 grid('symbols23',['FX','Остання M15 UTC','Сесія','Спред, б.п.','Свічок','Архів','Сигнали'],fxlist.map(sym=>{
  let o=get('FX23_'+sym),a=get('ARCH23_'+sym);
- return [sym,stamp23(o.asof),o.session,fmt(o.spread_bps),a.bars,a.error||(a.complete?'готовий':'збір'),o.error||(o.signals?Object.entries(o.signals).map(([k,v])=>names23[k]+(v===1?' LONG':' SHORT')).join(', ')||'немає':'очікування')]}));
+ return [sym,stamp23(o.asof),o.session,fmt(o.spread_bps),a.bars,a.error||(a.complete?'готовий':a.partial?'неповний':'збір'),o.error||(o.signals?Object.entries(o.signals).map(([k,v])=>names23[k]+(v===1?' LONG':' SHORT')).join(', ')||'немає':'очікування')]}));
 function draw23(){
  let item=get('LAB23_'+el('instrument23').value);
  if(!item.models){el('choice23').textContent='Недостатньо історії';el('models23').replaceChildren();return}
