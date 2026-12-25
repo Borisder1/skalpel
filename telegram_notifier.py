@@ -760,6 +760,13 @@ def poll_telegram_callbacks(token, pending_signals):
             if not text:
                 continue
 
+            if text == "/v24":
+                try:
+                    import dispatch24
+                    dispatch24.command(msg)
+                except Exception as exc:
+                    logger.warning("V24 command failed: %s",type(exc).__name__)
+                continue
             if text in ("/menu", "/start"):
                 _USER_STATES.pop(chat_id, None)
                 send_main_menu(token, chat_id)
