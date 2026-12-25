@@ -150,6 +150,11 @@ def _worker(root, ledger, cfg):
             try:
                 bucket, candles, positions, report = _inbox.get(timeout=5)
                 record('QUALITY194',report)
+                try:
+                    from lab24 import screen
+                    _write(root/'screen24.json',json.dumps(screen(candles,int(time.time()*1000)),allow_nan=False))
+                except Exception as exc:
+                    print('SCREEN24_SKIP',type(exc).__name__)
                 record('PACER22',PACER.snapshot())
                 dirty = True
                 risk = review20.portfolio(positions,cfg['risk_cap'])

@@ -1,0 +1,123 @@
+"""Serialized research jobs. No exchange client is passed to the child."""
+from contextlib import closing
+from pathlib import Path
+import json
+import os
+import sqlite3
+import re
+import subprocess
+import sys
+import time
+import threading
+from statistics import median
+
+from replay194 import STEP
+from engine24 import frame
+from history21 import UNIVERSE
+
+
+def compute(rows,fx):
+    result=subprocess.run([sys.executable,'-B',str(Path(__file__).with_name('engine24.py'))],
+                          input=json.dumps(dict(rows=rows,fx=fx),allow_nan=False),text=True,
+                          capture_output=True,timeout=90,check=True,
+                          env={'PATH':os.defpath,'PYTHONNOUSERSITE':'1'})
+    return json.loads(result.stdout)
+
+
+def history(root,symbol,fx):
+    file=root/('fx23.db' if fx else 'archive21.db')
+    key='sym' if fx else 'symbol'
+    with closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro',uri=True,timeout=.25)) as db:
+        data=db.execute(f'SELECT t,o,h,l,c,v FROM bars WHERE {key}=? ORDER BY t DESC LIMIT 11000',
+                        (symbol,)).fetchall()
+    for i in range(1,len(data)):
+        if data[i-1][0]-data[i][0]!=STEP:
+            data=data[:i]
+            break
+    return data[::-1]
+
+
+def estimate(trades):
+    rates=[]
+    for t in trades:
+        if t.get('fee') is None or t.get('symbol','').split('/')[0] in ('EURUSD','GBPUSD','USDJPY'):
+            continue
+        try:
+            bps=5000*float(t['fee'])/(float(t['entry_price'])*float(t['initial_qty']))
+            if 0<bps<100:
+                rates.append(bps)
+        except (KeyError,ValueError,TypeError,ZeroDivisionError):
+            continue
+    return dict(n=len(rates),bps=round(median(rates),4) if rates else None)
+
+
+def publish(root,data):
+    temp=root/'research24.tmp'
+    temp.write_text(json.dumps(data,allow_nan=False))
+    temp.replace(root/'research24.json')
+
+
+def screen(candles,now):
+    # A single closed M15 per symbol. No account or strategy settings.
+    end=now//STEP*STEP
+    records={}
+    for symbol,bars in candles.items():
+        name=symbol.split(':')[0].replace('/','')
+        if not re.fullmatch('[A-Z0-9]{2,28}USDT',name):
+            continue
+        try:
+            rows=[r for r in bars if r[0]+STEP<=end][-50:]
+            if len(rows)<50 or rows[-1][0]+STEP!=end:
+                continue
+            from replay194 import _validated
+            f=frame(_validated(rows),49)
+            records[name]=dict(regime=f['regime'],signals=f['signals'],rv=round(f['rv'],3))
+        except (ValueError,TypeError,IndexError):
+            continue
+    return dict(end=end,items=records)
+
+
+def batch(root,now,cache):
+    source=json.loads((root/'research194.json').read_text())
+    fx=source.get('CATALOG23',{}).get('data',{}).get('symbols',[])
+    report={'utc':now,'fx':fx,'research':{},'status':{},'fee':estimate(
+        source.get('DEMO20',{}).get('data',{}).get('trades',[]))}
+    for symbol in [*fx,*UNIVERSE]:
+        try:
+            is_fx=symbol in fx
+            rows=history(root,symbol,is_fx)
+            if len(rows)<400 or rows[-1][0]+STEP>now:
+                raise ValueError('history')
+            key=(now//86400000,len(rows)//1000)
+            if cache.get(symbol,(None,))[0]!=key:
+                cached=compute(rows,is_fx)
+                cache[symbol]=(key,cached)
+                print('FACTORY24',symbol,json.dumps(cached),flush=True)
+                time.sleep(1)
+            report['research'][symbol]=cache[symbol][1]
+            report['status'][symbol]=dict(bars=len(rows),end=rows[-1][0]+STEP,
+                                            regime=frame(rows,len(rows)-1,STEP,is_fx)['regime'])
+        except Exception as exc:
+            report['status'][symbol]=dict(error=type(exc).__name__)
+            print('FACTORY24_SKIP',symbol,type(exc).__name__,flush=True)
+    if report['research']:
+        publish(root,report)
+        print('BATCH24',len(report['research']),len(report['status']),flush=True)
+    return report
+
+
+def run(root):
+    cache={}
+    time.sleep(60)
+    while True:
+        try:
+            data=batch(root,int(time.time()*1000),cache)
+            delay=900 if data['fx'] and len(data['research'])==len(data['status']) else 120
+        except Exception as exc:
+            print('BATCH24_SKIP',type(exc).__name__,flush=True)
+            delay=120
+        time.sleep(delay)
+
+
+def start(root):
+    threading.Thread(target=run,args=(Path(root),),daemon=True,name='factory24').start()
