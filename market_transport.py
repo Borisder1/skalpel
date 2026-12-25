@@ -15,6 +15,14 @@ class Pacer:
         self.next = self.pause = 0.
         self.interval = .20
         self.recover_after = 0.
+        self.last_limit = -math.inf
+        self.pressure = 0
+        self.limits = 0
+
+    def snapshot(self):
+        with self.lock:
+            return dict(interval_ms=round(self.interval*1000), limits=self.limits,
+                        pressure=self.pressure, pause_s=round(max(0.,self.pause-time.monotonic()),2))
 
     def acquire(self, deadline):
         while True:
@@ -43,15 +51,23 @@ class Pacer:
         if response.status_code == 403:
             delay = max(600, delay)
         with self.lock:
-            self.recover_after = time.monotonic() + 300
-            self.interval = min(.5, self.interval + .025)
-            self.pause = max(self.pause, time.monotonic()+delay)
+            now = time.monotonic()
+            self.limits += 1
+            # Concurrent responses within one second form one pressure event.
+            if now-self.last_limit >= 1:
+                self.pressure = min(4,self.pressure+1) if now-self.last_limit <= 120 else 1
+                self.interval = min(.5, self.interval + .025*self.pressure)
+                self.last_limit = now
+            delay = max(delay, 2**(self.pressure-1))
+            self.pause = max(self.pause, now+delay)
+            self.recover_after = max(self.recover_after, now+300)
 
     def recover(self):
         with self.lock:
             now = time.monotonic()
             if now >= max(self.pause, self.recover_after):
                 self.interval = max(.20, self.interval-.025)
+                self.pressure = 0
                 self.recover_after = now + 60
 
 
