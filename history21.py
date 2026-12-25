@@ -4,6 +4,7 @@ from contextlib import closing
 import sqlite3
 import time
 
+import study22
 from entry21 import features,stats
 from minute_lab import path
 from replay194 import _validated
@@ -54,6 +55,7 @@ def compare(bars,states):
     counters=Counter()
     groups=defaultdict(list)
     periods=[defaultdict(list) for _ in range(3)]
+    observations=defaultdict(list)
     free=START
     for i in range(START,len(bars)):
         signal=states[i-1]
@@ -84,6 +86,8 @@ def compare(bars,states):
         free=i+HOLD
         counters['ambiguous']+=int(result['ambiguous'])
         r=result['budget_r']
+        if not result['ambiguous']:
+            observations[side].append((fold,float(r),study22.masks(f,side)))
         flags={'baseline':True,'quality':f['passed'],'no_fake':not(f['failed_break'] or f['wick_reject']),
                'sweep':f['confirmed'],'failed':f['failed_break'],'wick':f['wick_reject'],
                'regime_'+f['regime']:True}
@@ -99,6 +103,7 @@ def compare(bars,states):
             groups[side+'/clean'].append(r)
             if f['passed']:
                 groups[side+'/clean_quality'].append(r)
-    return dict(counts=dict(counters),groups={k:stats(v) for k,v in groups.items()},
+    return dict(study22={s:study22.evaluate(observations[s]) for s in ('LONG','SHORT')},
+                counts=dict(counters),groups={k:stats(v) for k,v in groups.items()},
                 periods=[dict(start_ms=bars[START+j*BLOCK][0],end_ms=bars[START+(j+1)*BLOCK-1][0]+M15,
                               groups={k:stats(v) for k,v in group.items()}) for j,group in enumerate(periods)])

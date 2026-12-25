@@ -10,7 +10,7 @@ def render(state):
 PAGE = """<!doctype html><html lang="uk"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<title>SKALPEL · 21.0</title>
+<title>SKALPEL · 22.0</title>
 <style>
 *{box-sizing:border-box}body{background:#07141e;color:#e3edf6;font:15px system-ui;margin:auto;max-width:1180px;padding:3vw}
 h1{font-size:clamp(26px,4vw,47px);letter-spacing:-.04em;margin:.4em 0}h2{font-size:19px}
@@ -21,15 +21,24 @@ article b{display:block;font-size:23px;margin-top:8px}table{width:100%;border-co
 td,th{padding:10px;text-align:right;white-space:nowrap;border-bottom:1px solid #264251}td:first-child,th:first-child{text-align:left}
 select,input{font:inherit;background:#17394b;color:white;border:1px solid #396273;padding:8px;border-radius:8px;max-width:100%}
 canvas{width:100%;height:145px}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}
-#trades,#variants,#historic,#groups21,#periods21{overflow:auto}td:first-child,th:first-child{position:sticky;left:0;background:#102533}
+.wide,#trades,#variants,#historic,#groups21,#periods21{overflow:auto}td:first-child,th:first-child{position:sticky;left:0;background:#102533}
 @media(max-width:670px){main{grid-template-columns:repeat(2,minmax(0,1fr))}article{padding:10px;margin:0}article b{font-size:17px}
 input,select{width:100%;margin-bottom:6px}td,th{padding:7px}#trades table,#trades tbody,#trades tr{display:block;width:100%}#trades tr:first-child{display:none}
 #trades tr:not(:first-child){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:12px 0;border-top:1px solid #396273}
 #trades td{display:block;text-align:left;white-space:normal;padding:5px;border:0;position:static;font-size:14px}
 #trades td:nth-child(2){grid-column:span 2}#trades td:nth-child(1){color:#60edd1;font-weight:bold}
 #trades td:before{content:attr(data-label);font-size:11px;color:#a5bed0;display:block;margin-bottom:3px;font-weight:400}}
-</style><b>SKALPEL　/　V21.0　 •　 BYBIT DEMO</b><h1>Результати та ризик</h1>
+</style><b>SKALPEL　/　V22.0　 •　 BYBIT DEMO</b><h1>Результати та ризик</h1>
 <p id="time"></p><main id="cards"></main>
+<section><h2>V22 · Перевірка фільтрів M15</h2>
+<p>Кожний рядок вимикає одну умову V21 зі збереженням балів і режиму ринку. Неоднозначні свічки виключено. Пропущений вхід дає 0R на кандидата. Значення Δ порівнює середній результат на кандидата з V21.</p>
+<select id="arm22" aria-label="Напрям V22"><option>SHORT</option><option>LONG</option></select>
+<select id="pair22" aria-label="Пара V22"></select>
+<div class="wide" id="ab22"></div><h2>Перевірка на наступному періоді</h2>
+<p>Варіант обирається лише за попередніми періодами. Потрібні 10 прийнятих входів і додатний результат на кандидата, інакше модель пропускає період.</p><div class="wide" id="wf22"></div></section>
+<section><h2>SHORT Recovery · RANGE_MTF_REV</h2><p id="cut22"></p><div class="wide" id="short22"></div>
+<p>Окрема симуляція M1. Після 30 нових результатів доступний перегляд без автоматичного допуску до ордерів.</p></section>
+<section><h2>Forex · останні 7 діб</h2><p>Показано завершені інтервали M15. Новини та перевищення спреду можуть збігатися. × показує медіану відношення спреду до порога.</p><div class="wide" id="fx22"></div><p id="api22"></p></section>
 <section><h2>Підтверджені угоди · USDT</h2>
 <input id="search" placeholder="Пошук пари" aria-label="Пошук пари">
 <select id="side" aria-label="Напрям"><option value="">Обидва напрями</option><option>LONG</option><option>SHORT</option></select>
@@ -87,4 +96,17 @@ function groups21(){
  el('info21').textContent='Записів '+(d.rows||0)+' · Оцінено V21 '+(counts.scored||0)+' · Без результату '+(counts.unresolved||0)+' · Неоднозначних '+(counts.ambiguous||0);
  grid('groups21',['Група','Оцінено','Плюсових','Середнє R'],Object.entries(d.groups||{}).sort().map(([k,v])=>[k,v.n,v.wins,fmt(v.mean)]))}
 el('direction21').onchange=history21;el('market21').onchange=groups21;history21();groups21();
+const labels22={v21:'V21',score:'Без порога балів',structure:'Без структури',break:'Без заборони пробою',shock:'Без заборони SHOCK',all:'Усі кандидати',skip:'Пропуск'};
+function draw22(){
+ let key='ABL22_'+el('pair22').value+'_'+el('arm22').value,d=get(key);
+ if(!d.arms){el('ab22').textContent='Очікуємо історію';el('wf22').replaceChildren();return}
+ grid('ab22',['Умова','Кандидати','Входи','R / вхід','R / кандидат','Δ R'],Object.entries(d.arms).map(([k,v])=>[labels22[k],v.opportunities,v.n,fmt(v.mean),fmt(v.per_r),fmt(v.delta)]));
+ grid('wf22',['Період','Обрано','Навчання','Тест','Входи','R / кандидат','V21'],d.folds.map(f=>[f.period,labels22[f.selected],f.train,f.test.n,f.taken,fmt(f.test.mean),fmt(f.baseline)]))}
+for(let k of Object.keys(data).filter(x=>x.startsWith('ABL22_')&&x.endsWith('_SHORT')).sort())add(el('pair22'),'option',k.split('_')[1]);
+el('arm22').onchange=el('pair22').onchange=draw22;draw22();
+let rec=get('SHORT22'),pc=get('PACER22');
+el('cut22').textContent=rec.cutoff_ms?'Початок перевірки UTC · '+new Date(rec.cutoff_ms).toISOString().slice(0,19)+' · '+rec.status:'Очікуємо журнал';
+grid('short22',['Вибірка','Закриті','Плюсові','Середнє R'],[['Попередня',rec.previous],['Нова',rec.prospective],['Нова без перекриття 8 год',rec.spaced]].filter(x=>x[1]).map(([k,v])=>[k,v.n,v.wins,fmt(v.mean)]));
+grid('fx22',['Пара / сесія','Сканів','Спред відомий','Медіана, піпси','×','Понад поріг','Новини','Основні причини'],Object.entries(get('FX22')).sort().map(([k,v])=>[k,v.n,v.measured,fmt(v.median_pips),fmt(v.median_ratio),v.over,v.news,Object.entries(v.reasons).map(([r,n])=>r+' '+n).join(', ')]));
+el('api22').textContent=pc.interval_ms?'Публічні запити Bybit · інтервал '+pc.interval_ms+' мс · спрацювань захисту від запуску '+pc.limits:'';
 </script></html>"""

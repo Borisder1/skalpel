@@ -10,6 +10,7 @@ import time
 
 import context194
 import history21
+import study22
 import entry21
 import racer20
 import review20
@@ -98,6 +99,15 @@ def _write(path, content):
     tmp.replace(path)
 
 
+def _cutoff22(file):
+    if not file.exists():
+        _write(file,str(int(time.time()*1000)))
+    value = int(file.read_text())
+    if not 0 < value <= int(time.time()*1000):
+        raise ValueError('invalid cutoff')
+    return value
+
+
 def _worker(root, ledger, cfg):
     path = root/'research194.json'
     state = {}
@@ -116,6 +126,9 @@ def _worker(root, ledger, cfg):
     btc = None
     horizon = None
     reviewed = 0.
+    next_study = 0.
+    cutoff_file = root/'short22.start'
+    cutoff = None
     # Give the first scanner batch priority and separate historical page bursts.
     next_history = time.monotonic()+35
     announced = False
@@ -133,6 +146,7 @@ def _worker(root, ledger, cfg):
             try:
                 bucket, candles, positions, report = _inbox.get(timeout=5)
                 record('QUALITY194',report)
+                record('PACER22',PACER.snapshot())
                 dirty = True
                 risk = review20.portfolio(positions,cfg['risk_cap'])
                 record('PORTFOLIO20',risk)
@@ -151,7 +165,7 @@ def _worker(root, ledger, cfg):
                 done.clear()
                 btc = None
                 for stale in list(state):
-                    if stale.startswith(('ENTRY21_','RACER20_')) or stale in WATCH:
+                    if stale.startswith(('ENTRY21_','RACER20_','ABL22_')) or stale in WATCH:
                         state.pop(stale)
                 retry.clear()
             if time.monotonic()>=reviewed:
@@ -173,6 +187,20 @@ def _worker(root, ledger, cfg):
                     dirty = True
                 except Exception as exc:
                     print('DEMO20_SKIP',type(exc).__name__)
+            if time.monotonic() >= next_study:
+                next_study = time.monotonic()+300
+                try:
+                    if cutoff is None:
+                        cutoff = _cutoff22(cutoff_file)
+                    record('SHORT22',study22.recovery(root/'strategy_lab_v1.db',cutoff))
+                    dirty = True
+                except Exception as exc:
+                    print('SHORT22_SKIP',type(exc).__name__)
+                try:
+                    record('FX22',study22.forex(root/'fx_paper.db',int(time.time()*1000)))
+                    dirty = True
+                except Exception as exc:
+                    print('FX22_SKIP',type(exc).__name__)
             for symbol in history21.UNIVERSE:
                 now=time.monotonic()
                 if now<next_history or PACER.interval>.4 or PACER.pause>now:
@@ -197,6 +225,8 @@ def _worker(root, ledger, cfg):
                     record('RACER20_'+symbol,dict(result,end_ms=day))
                     paired.update(bars=len(rows),end_ms=day)
                     # Keep full period tables in the private file and bound log size.
+                    for side,study in paired.pop('study22').items():
+                        record('ABL22_'+symbol+'_'+side,study)
                     key='ENTRY21_'+symbol
                     state[key]=dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),data=paired)
                     print(key,json.dumps(dict(counts=paired['counts'],groups=paired['groups'])))
@@ -204,7 +234,9 @@ def _worker(root, ledger, cfg):
                     dirty=True
                 except Exception as exc:
                     retry[symbol]=time.monotonic()+120
-                    print('ARCHIVE21_DEFER',symbol,type(exc).__name__)
+                    code = exc.args[1] if (isinstance(exc,RuntimeError) and len(exc.args)==2
+                                           and isinstance(exc.args[1],int)) else None
+                    print('ARCHIVE21_DEFER',symbol,type(exc).__name__,code)
                 break
             if dirty:
                 _write(path,json.dumps(state))
@@ -212,6 +244,7 @@ def _worker(root, ledger, cfg):
                 page=panel20.render(state)
                 _write(root/'panel20.html',page)
                 _write(root/'panel21.html',page)
+                _write(root/'panel22.html',page)
                 if not announced:
                     print('PANEL20_READY')
                     announced = True
