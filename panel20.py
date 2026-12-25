@@ -10,7 +10,7 @@ def render(state):
 PAGE = """<!doctype html><html lang="uk"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<title>SKALPEL · 22.0</title>
+<title>SKALPEL · 23.0</title>
 <style>
 *{box-sizing:border-box}body{background:#07141e;color:#e3edf6;font:15px system-ui;margin:auto;max-width:1180px;padding:3vw}
 h1{font-size:clamp(26px,4vw,47px);letter-spacing:-.04em;margin:.4em 0}h2{font-size:19px}
@@ -28,8 +28,17 @@ input,select{width:100%;margin-bottom:6px}td,th{padding:7px}#trades table,#trade
 #trades td{display:block;text-align:left;white-space:normal;padding:5px;border:0;position:static;font-size:14px}
 #trades td:nth-child(2){grid-column:span 2}#trades td:nth-child(1){color:#60edd1;font-weight:bold}
 #trades td:before{content:attr(data-label);font-size:11px;color:#a5bed0;display:block;margin-bottom:3px;font-weight:400}}
-</style><b>SKALPEL　/　V22.0　 •　 BYBIT DEMO</b><h1>Результати та ризик</h1>
+</style><b>SKALPEL　/　V23.0　 •　 BYBIT DEMO</b><h1>Результати та ризик</h1>
 <p id="time"></p><main id="cards"></main>
+<section><h2>V23 · Лабораторія стратегій</h2>
+<p id="source23"></p><p id="catalog23"></p><div class="wide" id="symbols23"></div>
+<p>Сигнал за останньою закритою M15 у сесіях Лондона й Нью-Йорка. Котирування знято під час перевірки. Нові моделі не надсилають ордерів.</p>
+<select id="market23" aria-label="Ринок лабораторії"><option>FX</option><option>CRYPTO</option></select>
+<select id="instrument23" aria-label="Інструмент лабораторії"></select>
+<select id="side23" aria-label="Напрям лабораторії"><option>LONG</option><option>SHORT</option></select>
+<p id="choice23"></p><div class="wide" id="models23"></div>
+<p>Відбір окремо для кожної пари на перших 50% та наступних 25% історії. Мінімум 10 і 5 входів відповідно, додатний середній результат з подвійними витратами в обох вікнах. Останні 25% відведено для контролю. Рейтинг не враховує результат контролю.</p>
+<p>Усі результати в R. Модель витрат 0,075% на сторону без фактичного спреду, funding і глибини книги. Якщо стоп і ціль торкнулися в одній свічці, беремо стоп. DD95 — 95-й процентиль просадки у 500 симуляціях блоками по 4 угоди за наявності 20 контрольних входів. Ризик мінуса — частка таких симуляцій зі збитком.</p></section>
 <section><h2>V22 · Перевірка фільтрів M15</h2>
 <p>Кожний рядок вимикає одну умову V21 зі збереженням балів і режиму ринку. Неоднозначні свічки виключено. Пропущений вхід дає 0R на кандидата. Значення Δ порівнює середній результат на кандидата з V21.</p>
 <select id="arm22" aria-label="Напрям V22"><option>SHORT</option><option>LONG</option></select>
@@ -109,4 +118,21 @@ el('cut22').textContent=rec.cutoff_ms?'Початок перевірки UTC · 
 grid('short22',['Вибірка','Закриті','Плюсові','Середнє R'],[['Попередня',rec.previous],['Нова',rec.prospective],['Нова без перекриття 8 год',rec.spaced]].filter(x=>x[1]).map(([k,v])=>[k,v.n,v.wins,fmt(v.mean)]));
 grid('fx22',['Пара / сесія','Сканів','Спред відомий','Медіана, піпси','×','Понад поріг','Новини','Основні причини'],Object.entries(get('FX22')).sort().map(([k,v])=>[k,v.n,v.measured,fmt(v.median_pips),fmt(v.median_ratio),v.over,v.news,Object.entries(v.reasons).map(([r,n])=>r+' '+n).join(', ')]));
 el('api22').textContent=pc.interval_ms?'Публічні запити Bybit · інтервал '+pc.interval_ms+' мс · спрацювань захисту від запуску '+pc.limits:'';
+const catalog=get('CATALOG23'),fxlist=catalog.symbols||[],names23={pullback:'Відкат',reversal:'Повернення',channel:'Пробій'};
+const stamp23=x=>x?new Date(x).toISOString().slice(0,16).replace('T',' '):'—';
+el('source23').textContent='Приватний знімок · час UTC · оновлюється на воркері. Завантажена копія статична.';
+el('catalog23').textContent='Каталог Bybit V5 · '+(catalog.status||'очікування')+' · '+fxlist.length+' FX · '+(data.CATALOG23?.utc||'');
+grid('symbols23',['FX','Остання M15 UTC','Сесія','Спред, б.п.','Свічок','Архів','Сигнали'],fxlist.map(sym=>{
+ let o=get('FX23_'+sym),a=get('ARCH23_'+sym);
+ return [sym,stamp23(o.asof),o.session,fmt(o.spread_bps),a.bars,a.error||(a.complete?'готовий':'збір'),o.error||(o.signals?Object.entries(o.signals).map(([k,v])=>names23[k]+(v===1?' LONG':' SHORT')).join(', ')||'немає':'очікування')]}));
+function draw23(){
+ let item=get('LAB23_'+el('instrument23').value);
+ if(!item.models){el('choice23').textContent='Недостатньо історії';el('models23').replaceChildren();return}
+ el('choice23').textContent=item.bars+' M15 · '+(item.market==='FX'&&item.bars<11000?'скорочена історія · ':'')+'контроль з '+stamp23(item.test_start)+' до '+stamp23(item.end)+' UTC · відбір за обома напрямами · '+(item.ranking.join(', ')||'жодна модель не пройшла');
+ grid('models23',['Модель','Навчання R','Перевірка R','Контроль N','Контроль R','Витрати ×2 R','DD','DD95','Ризик мінуса %','Неоднозначні'],Object.entries(item.models).filter(([k])=>k.endsWith('/'+el('side23').value)).map(([k,m])=>[names23[k.split('/')[0]],fmt(m.train.mean),fmt(m.validation.mean),m.test.n,fmt(m.test.mean),fmt(m.test.stress),fmt(m.test.dd),fmt(m.dd95),fmt(m.loss_pct),m.test.ambiguous]))}
+function choose23(){
+ let menu=el('instrument23');menu.replaceChildren();
+ let list=el('market23').value==='FX'?fxlist:Object.keys(data).filter(k=>k.startsWith('LAB23_')&&get(k).market==='CRYPTO').map(k=>k.slice(6)).sort();
+ for(let sym of list)add(menu,'option',sym);draw23()}
+el('market23').onchange=choose23;el('instrument23').onchange=el('side23').onchange=draw23;choose23();
 </script></html>"""
