@@ -13,8 +13,8 @@ import requests
 BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📓 Demo','journal'),('🔬 Тести','lab')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
-           (('🩺 Стан','panel'),))
-COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','status'}
+           (('🩺 Стан','panel'),('📅 Календар','calendar')))
+COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','status'}
 JOBS = queue.Queue(maxsize=4)
 OWNER = ''
 
@@ -84,6 +84,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd=='calendar':
+        import calendar26
+        return calendar26.report()
     if cmd=='radar':
         snap = read(root,'screen24.json')
         items = snap.get('items',{})
@@ -129,7 +132,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V25  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V26  /  Bybit Demo','RAM воркера · '+ram(),
+        'Економічний календар · /calendar',
         'Сканер · '+updated('QUALITY194'),
         f"Охоплення {q.get('checked','—')}/{q.get('target','—')} · {q.get('coverage_pct','—')}% за {q.get('cycles','—')} циклів",
         f"Ліміти API {q.get('limits','—')} · пропуски "+str(q.get('misses',{})),
