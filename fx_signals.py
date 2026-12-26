@@ -10,6 +10,7 @@ import time
 import requests
 import threading
 import market_sources
+import calendar26
 
 LONDON = ZoneInfo("Europe/London")
 NY = ZoneInfo("America/New_York")
@@ -19,7 +20,7 @@ _cache = (0, None)
 
 
 def restore_calendar(directory):
-    global _cache
+    global _cache,_source
     file = Path(directory)/"fx_calendar191.json"
     try:
         age = time.time()-file.stat().st_mtime
@@ -27,6 +28,7 @@ def restore_calendar(directory):
             events = json.loads(file.read_text(encoding="utf-8"))
             if isinstance(events,list) and event_gate(events,'USD',datetime.now(UTC))!='CALENDAR_UNKNOWN':
                 _cache = (time.monotonic()+900-age,events)
+                _source = "DISK"
     except (OSError,ValueError,TypeError,KeyError,AttributeError):
         pass
     return file
@@ -104,6 +106,7 @@ def event_gate(events, symbol, now):
     local = now.astimezone(NY)
     sunday = local.date()-timedelta(days=(local.weekday()+1)%7)
     current = False
+    news = False
     for event in events:
         if not event['country'] or not event['title'] or event['impact'] not in ('Holiday','High','Medium','Low','Non-Economic'):
             return 'CALENDAR_UNKNOWN'
@@ -116,9 +119,11 @@ def event_gate(events, symbol, now):
         high = event["impact"] in ("High","Holiday") or any(
             t in event["title"].upper() for t in ("NON-FARM","NONFARM","NFP","CPI","FOMC","ECB"))
         if event["impact"] == "Holiday" and local.date() == when.astimezone(NY).date():
-            return "NEWS"
+            news = True
         if high and abs((when-now).total_seconds()) <= 1800:
-            return "NEWS"
+            news = True
+    if news:
+        return "NEWS"
     return "CLEAR" if current else "CALENDAR_UNKNOWN"
 
 
@@ -126,10 +131,11 @@ _calendar_lock = threading.RLock()
 _calendar_file = None
 _source = 'NONE'
 _ff_retry = 0
+_finn_retry = 0
 
 
 def snapshot(file=None):
-    global _cache,_calendar_file,_source,_ff_retry
+    global _cache,_calendar_file,_source,_ff_retry,_finn_retry
     with _calendar_lock:
         if file:
             _calendar_file = file
@@ -142,25 +148,41 @@ def snapshot(file=None):
                     if source == 'FF':
                         if clock < _ff_retry:
                             continue
-                        resp = requests.get(CALENDAR,timeout=5)
+                        resp = requests.get(CALENDAR,timeout=5,allow_redirects=False)
                         if resp.status_code == 429:
-                            delay = max(delay,int(resp.headers.get('Retry-After','300')))
+                            delay = calendar26.retry(resp.headers.get('Retry-After'),now)
+                            calendar26.record(source,'HTTP 429')
                             _ff_retry = clock+delay
                             print('CALENDAR_LIMIT',delay)
                             continue
                         resp.raise_for_status()
+                        if resp.status_code!=200:
+                            raise ValueError('unexpected response')
                         events = resp.json()
                     else:
+                        if clock < _finn_retry:
+                            continue
                         events = market_sources.secondary(now)
-                    if event_gate(events,'USD',now)=='CALENDAR_UNKNOWN':
+                    if not isinstance(events,list) or event_gate(events,'USD',now)=='CALENDAR_UNKNOWN':
+                        calendar26.record(source,'немає актуальних подій')
                         continue
+                    calendar26.record(source,'OK')
                     _cache = (clock+900,events)
                     _source = source
                     if _calendar_file:
                         save_calendar(_calendar_file,events)
                     print('CALENDAR_SOURCE',source,len(events))
                     break
+                except requests.HTTPError as error:
+                    res = error.response
+                    code = res.status_code if res is not None else 0
+                    calendar26.record(source,'HTTP '+str(code))
+                    if source=='FINNHUB' and code in (401,403,429):
+                        delay_s = 21600 if code!=429 else calendar26.retry(res.headers.get('Retry-After'),now)
+                        _finn_retry = clock+delay_s
+                    print('CALENDAR26_HTTP',source,code)
                 except (requests.RequestException,ValueError,TypeError,KeyError,AttributeError,OverflowError):
+                    calendar26.record(source,'помилка мережі або формату')
                     continue
             else:
                 _cache = (clock+min(delay,300),None)

@@ -4,6 +4,9 @@ from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from datetime import datetime, timezone
 import json
 import market_sources
+import calendar26
+import free26
+import fx_signals
 import os
 import math
 from pathlib import Path
@@ -203,11 +206,18 @@ def cycle(db,now,submit=None,cache=None,calendar_file=None):
 def run(directory,submit=None):
     calendar_file=restore_calendar(directory)
     if submit:
-        print("V25.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
+        print("V26.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
         print("FX_CALENDAR", {symbol:calendar_gate(symbol,calendar_file) for symbol in FX})
     cache={}
     startup=True
     while True:
+        if submit:
+            try:
+                primary = fx_signals.snapshot(calendar_file)
+                free26.schedule(primary)
+                calendar26.probe(datetime.now(timezone.utc))
+            except Exception as exc:
+                print('CALENDAR26_RETRY',type(exc).__name__)
         try:
             with closing(sqlite3.connect(Path(directory)/'fx_paper.db',timeout=.25)) as db:
                 cycle(db,int(time.time()*1000),submit,cache,calendar_file)
@@ -222,7 +232,6 @@ def run(directory,submit=None):
                             print("FX_REFERENCE",sym,type(exc).__name__)
                 if startup and submit:
                     startup=False
-                    print('FINNHUB193',json.dumps(market_sources.probe_calendar()))
                     print('FINNHUB_QUOTE194',json.dumps(market_sources.probe_quote()))
         except Exception as exc:
             print('FX_RETRY',type(exc).__name__)

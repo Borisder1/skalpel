@@ -106,7 +106,18 @@ def summary(trades):
                 double=round(fmean(r-cost for r,cost,_ in trades),5) if n else None)
 
 
-def run(rows,fx=False):
+def score_local(samples,holdout,weights):
+    # Predefined 16-bar outcome, unchanged across instruments and gates.
+    # Measure predictive error only. Overlapping signals are not independent.
+    if len(samples)<40 or not holdout:
+        return dict(n=len(holdout),gain=None)
+    base = sum(y>0 for _,y in samples)/len(samples)
+    gain = fmean((base-int(y>0))**2-(probability(weights,x)-int(y>0))**2
+                 for x,y in holdout)
+    return dict(n=len(holdout),gain=round(gain,6))
+
+
+def run(rows,fx=False,*,diagnostics=False):
     bars=_validated(rows)
     n=len(bars)
     if n<400:
@@ -114,6 +125,7 @@ def run(rows,fx=False):
     edges=(48,n//2,n*3//4,n)
     windows=[{} for _ in range(3)]
     samples=[]
+    holdout=[]
     fee=.00075
     for j,(first,last) in enumerate(zip(edges,edges[1:])):
         for i in range(first,last-8):
@@ -121,10 +133,10 @@ def run(rows,fx=False):
             for k,s in f['signals'].items():
                 x=vector(f,s)
                 windows[j].setdefault((k,s),[]).append((i,f['atr'],x))
-                if j==0 and i+16<last:
+                if (j==0 or (diagnostics and j==2)) and i+16<last:
                     r=trade(bars,i,s,max(f['atr']*1.5,bars[i+1][1]*(.0008 if fx else .003)),2,16,fee)
                     if r is not None:
-                        samples.append((x,r[0]))
+                        (samples if j==0 else holdout).append((x,r[0]))
     weights=fit(samples)
     def evaluate(j,params):
         k,s,m,tp,hold,gate=params
@@ -164,6 +176,8 @@ def run(rows,fx=False):
         mc=_bootstrap([e[0] for e in events])
         report.update(winner=params,train=a,validation=b,test=control,mc=mc,
                       status='REVIEW' if control['n']>=20 and control['double']>0 else 'HOLD')
+    if diagnostics:
+        report["local_ml"]=score_local(samples,holdout,weights)
     return report
 
 
@@ -171,4 +185,4 @@ if __name__=='__main__':
     import sys,os
     if hasattr(os,'nice'):
         os.nice(10)
-    print(json.dumps(run(**json.load(sys.stdin)),allow_nan=False))
+    print(json.dumps(run(diagnostics=True,**json.load(sys.stdin)),allow_nan=False))

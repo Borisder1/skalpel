@@ -13,8 +13,8 @@ import requests
 BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📓 Demo','journal'),('🔬 Тести','lab')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
-           (('🩺 Стан','panel'),))
-COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','status'}
+           (('🩺 Стан','panel'),('📅 Календар','calendar')))
+COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','status','ml'}
 JOBS = queue.Queue(maxsize=4)
 OWNER = ''
 
@@ -84,6 +84,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd=='calendar':
+        import calendar26
+        return calendar26.report()
     if cmd=='radar':
         snap = read(root,'screen24.json')
         items = snap.get('items',{})
@@ -91,10 +94,23 @@ def report(root,cmd):
         return (f"📡 M15 · симуляція · {stamp(snap.get('end'))}\n"
                 + (f"Пари із сигналом {len(hits)}/{len(items)}\n"+'\n'.join(hits[:40])
                    if items else 'Немає даних сканування'))
+    if cmd=='ml':
+        lab = read(root,'research24.json')
+        lines = ['Локальна модель · контрольна вибірка · '+stamp(lab.get('utc')),
+                 'Δ Brier > 0 означає меншу похибку за частоту успіхів на навчанні.',
+                 'n — сигнали, можуть перетинатися. Це не прибуток.']
+        for sym,r in lab.get('research',{}).items():
+            score = r.get('local_ml') or {}
+            gain = score.get('gain')
+            value = f'{gain:+.5f}' if gain is not None else 'замало даних'
+            lines.append(f"{sym} · n={score.get('n','—')} · {value}")
+        if not lab.get('research'):
+            lines.append('Очікуємо розрахунок')
+        return '\n'.join(lines)
     if cmd=='lab':
         lab = read(root,'research24.json')
         rows = lab.get('research',{})
-        lines = ['🔬 Симуляція · '+stamp(lab.get('utc')),
+        lines = ['🔬 Симуляція · /ml · '+stamp(lab.get('utc')),
                  f"Розраховано {len(rows)}/{len(lab.get('status',{}))} · пройшли відбір / перевірено"]
         for s,r in rows.items():
             t = r.get('test') or {}
@@ -129,7 +145,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V25  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V26  /  Bybit Demo','RAM воркера · '+ram(),
+        'Економічний календар · /calendar',
         'Сканер · '+updated('QUALITY194'),
         f"Охоплення {q.get('checked','—')}/{q.get('target','—')} · {q.get('coverage_pct','—')}% за {q.get('cycles','—')} циклів",
         f"Ліміти API {q.get('limits','—')} · пропуски "+str(q.get('misses',{})),
