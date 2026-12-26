@@ -518,7 +518,7 @@ def send_main_menu(token, chat_id, message_id=None):
         pnl_sign = "+" if total_pnl >= 0 else ""
         pnl_emoji = "📈" if total_pnl >= 0 else "📉"
         header = (
-            f"🤖 *SMC Racer v10 Dashboard*\n"
+            f"🤖 *SKALPEL V25*\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
             f"{pnl_emoji} PnL: *{pnl_sign}{total_pnl:.2f} USDT*\n"
             f"📊 Угод: *{total}* | WR: *{wr:.1f}%*\n"
@@ -529,13 +529,14 @@ def send_main_menu(token, chat_id, message_id=None):
         )
     except Exception:
         header = (
-            f"🤖 *SMC Racer v10 Dashboard*\n"
+            f"🤖 *SKALPEL V25*\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
             f"Оберіть дію:"
         )
     
     keyboard = {
         "inline_keyboard": [
+            [{"text": "📡 SKALPEL V25", "callback_data": "v25:panel"}],
             [
                 {"text": "📊 Статистика та PnL", "callback_data": "menu_main_stats"},
                 {"text": "🟢 Активні Угоди", "callback_data": "menu_main_trades"}
@@ -576,6 +577,12 @@ def poll_telegram_callbacks(token, pending_signals):
 
     for update in resp.get("result", []):
         _LAST_UPDATE_ID = update["update_id"] + 1
+
+        import telegram25
+        if not telegram25.authorized(update,str(TELEGRAM_CHAT_ID or "").strip()):
+            continue
+        if telegram25.route(update):
+            continue
 
         # 1. Обробка inline кнопок
         callback = update.get("callback_query")
@@ -760,13 +767,6 @@ def poll_telegram_callbacks(token, pending_signals):
             if not text:
                 continue
 
-            if text == "/v24":
-                try:
-                    import dispatch24
-                    dispatch24.command(msg)
-                except Exception as exc:
-                    logger.warning("V24 command failed: %s",type(exc).__name__)
-                continue
             if text in ("/menu", "/start"):
                 _USER_STATES.pop(chat_id, None)
                 send_main_menu(token, chat_id)

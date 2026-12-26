@@ -203,7 +203,7 @@ def cycle(db,now,submit=None,cache=None,calendar_file=None):
 def run(directory,submit=None):
     calendar_file=restore_calendar(directory)
     if submit:
-        print("V24.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
+        print("V25.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
         print("FX_CALENDAR", {symbol:calendar_gate(symbol,calendar_file) for symbol in FX})
     cache={}
     startup=True

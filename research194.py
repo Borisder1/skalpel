@@ -16,7 +16,6 @@ import universe23
 import entry21
 import racer20
 import review20
-import panel20
 import replay194
 from market_transport import PACER
 from minute_lab import public
@@ -263,17 +262,8 @@ def _worker(root, ledger, cfg):
                 break
             if dirty:
                 _write(path,json.dumps(state))
-                page=panel20.render(state)
-                _write(root/'panel20.html',page)
-                _write(root/'panel21.html',page)
-                _write(root/'panel22.html',page)
-                _write(root/'panel23.html',page)
-                try:
-                    _write(root/'research194.html',dashboard({k:v for k,v in state.items() if k!='DEMO20'}))
-                except Exception as exc:
-                    print('LEGACY194_SKIP',type(exc).__name__)
                 if not announced:
-                    print('PANEL20_READY')
+                    print('SNAPSHOT25_READY')
                     announced = True
         except Exception as exc:
             print('RESEARCH194_RETRY',type(exc).__name__)

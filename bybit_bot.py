@@ -7,8 +7,6 @@ import json
 import ccxt
 import numpy as np
 import requests
-import http.server
-import socketserver
 from ccxt.base.errors import RateLimitExceeded, BadSymbol
 from json import JSONDecodeError
 import pandas as pd
@@ -370,57 +368,6 @@ def build_api_state_payload() -> dict:
         payload["macro_window"] = {}
     payload["version"] = demo_monitor.VERSION
     return payload
-
-
-def start_health_server():
-    """Фоновий HTTP-сервер для проходження health check на Render та роздачі Веб-Терміналу і /api/state."""
-    port = int(os.environ.get("PORT", 10000))
-    
-    class HealthHandler(http.server.SimpleHTTPRequestHandler):
-        def do_GET(self):
-            if self.path == "/health":
-                self.send_response(200)
-                self.send_header("Content-type", "text/plain")
-                self.end_headers()
-                self.wfile.write(b"OK")
-            elif self.path.startswith("/api/state"):
-                data = build_api_state_payload()
-                body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                self.wfile.write(body)
-            elif self.path.startswith("/") or self.path.startswith("/terminal"):
-                term_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_terminal.html")
-                if os.path.exists(term_path):
-                    self.send_response(200)
-                    self.send_header("Content-type", "text/html; charset=utf-8")
-                    self.end_headers()
-                    with open(term_path, "rb") as tf:
-                        self.wfile.write(tf.read())
-                else:
-                    self.send_response(200)
-                    self.send_header("Content-type", "text/plain")
-                    self.end_headers()
-                    self.wfile.write(b"OK")
-            else:
-                self.send_response(404)
-                self.end_headers()
-                
-        def log_message(self, format, *args):
-            pass
-            
-    def _run():
-        try:
-            socketserver.TCPServer.allow_reuse_address = True
-            with socketserver.TCPServer(("", port), HealthHandler) as httpd:
-                print(f"[{datetime.now()}] 🏥 Health & Web Terminal сервер запущено на порту {port}")
-                httpd.serve_forever()
-        except Exception as e:
-            print(f"[{datetime.now()}] ⚠️ Не вдалося запустити Health-сервер: {e}")
-            
-    threading.Thread(target=_run, name="health-server", daemon=True).start()
 
 
 load_dotenv()
@@ -1549,7 +1496,6 @@ def run_bot():
         fcntl.flock(instance, fcntl.LOCK_EX | fcntl.LOCK_NB)
     db.prepare_demo()
     init_db()
-    start_health_server()
     import feature_manager
     
     startup_config = load_dynamic_config()
@@ -1639,9 +1585,7 @@ def run_bot():
         print("RESEARCH194_DISABLED", type(exc).__name__)
     try:
         import lab24
-        import dispatch24
         lab24.start(_data_dir)
-        dispatch24.start(_data_dir,initial=True)
     except Exception as exc:
         print('RESEARCH24_DISABLED',type(exc).__name__)
     cycle_index = 0
@@ -1655,7 +1599,7 @@ def run_bot():
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V24.0 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V25.0 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -1663,6 +1607,11 @@ def run_bot():
     print(f"[{datetime.now()}] Бот запущений. Доступно {len(all_symbols)} пар на демо рахунку.")
 
     if TELEGRAM_BOT_TOKEN:
+        try:
+            import telegram25
+            telegram25.start(_data_dir,TELEGRAM_BOT_TOKEN,TELEGRAM_CHAT_ID)
+        except Exception as exc:
+            print("TG25_DISABLED",type(exc).__name__)
         def _tg_callback_loop():
             consecutive_failures = 0
             while True:
@@ -2857,7 +2806,7 @@ def run_bot():
             except Exception as exc:
                 print("RESEARCH194_ERROR", type(exc).__name__)
         if api_alert.due(not healthy or cycle_rate_limits > 0):
-            send_telegram_message(f"⚠️ SKALPEL V24.0 · 3 проблемні цикли поспіль. "
+            send_telegram_message(f"⚠️ SKALPEL V25.0 · 3 проблемні цикли поспіль. "
                                   f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
                                   f"ліміти {cycle_rate_limits}, режим {regime_name}")
         print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,
