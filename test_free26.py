@@ -67,3 +67,11 @@ class FreeCalendar(TestCase):
         report = engine24.run(rows,diagnostics=True)
         self.assertGreater(report.pop('local_ml')['n'],0)
         self.assertEqual(normal,report)
+
+    def test_unranked_holiday(self):
+        day = dict(self.row,eventId='day',importance='none',type='holiday',timeMode='date')
+        sample = free26.parse([day,self.row],self.now)
+        self.assertEqual(len(sample),2)
+        self.assertFalse(next(r for r in sample if r[-1]=='holiday')[3])
+        with self.assertRaises(ValueError):
+            free26.parse([dict(day,type='indicator')],self.now)

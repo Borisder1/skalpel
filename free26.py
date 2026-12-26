@@ -24,7 +24,9 @@ def parse(rows,now):
         if not now-timedelta(days=2)<=dt<=now+timedelta(days=8):
             raise ValueError('outside request')
         severity = item['importance']
-        if severity not in ('low','medium','high'):
+        if severity=='none' and item['type']=='holiday':
+            severity = 'holiday'
+        if severity not in ('low','medium','high','holiday') or (severity=='holiday' and item['type']!='holiday'):
             raise ValueError('importance')
         name = ' '.join(item['name'].split())[:100]
         if not name or not item['eventId']:
