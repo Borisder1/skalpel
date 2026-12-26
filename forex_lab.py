@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import market_sources
 import calendar26
+import free26
 import fx_signals
 import os
 import math
@@ -212,7 +213,8 @@ def run(directory,submit=None):
     while True:
         if submit:
             try:
-                fx_signals.snapshot(calendar_file)
+                primary = fx_signals.snapshot(calendar_file)
+                free26.schedule(primary)
                 calendar26.probe(datetime.now(timezone.utc))
             except Exception as exc:
                 print('CALENDAR26_RETRY',type(exc).__name__)

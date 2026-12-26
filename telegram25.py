@@ -14,7 +14,7 @@ BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📓 Demo','journal'),('🔬 Тести','lab')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
            (('🩺 Стан','panel'),('📅 Календар','calendar')))
-COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','status'}
+COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','status','ml'}
 JOBS = queue.Queue(maxsize=4)
 OWNER = ''
 
@@ -94,10 +94,23 @@ def report(root,cmd):
         return (f"📡 M15 · симуляція · {stamp(snap.get('end'))}\n"
                 + (f"Пари із сигналом {len(hits)}/{len(items)}\n"+'\n'.join(hits[:40])
                    if items else 'Немає даних сканування'))
+    if cmd=='ml':
+        lab = read(root,'research24.json')
+        lines = ['Локальна модель · контрольна вибірка · '+stamp(lab.get('utc')),
+                 'Δ Brier > 0 означає меншу похибку за частоту успіхів на навчанні.',
+                 'n — сигнали, можуть перетинатися. Це не прибуток.']
+        for sym,r in lab.get('research',{}).items():
+            score = r.get('local_ml') or {}
+            gain = score.get('gain')
+            value = f'{gain:+.5f}' if gain is not None else 'замало даних'
+            lines.append(f"{sym} · n={score.get('n','—')} · {value}")
+        if not lab.get('research'):
+            lines.append('Очікуємо розрахунок')
+        return '\n'.join(lines)
     if cmd=='lab':
         lab = read(root,'research24.json')
         rows = lab.get('research',{})
-        lines = ['🔬 Симуляція · '+stamp(lab.get('utc')),
+        lines = ['🔬 Симуляція · /ml · '+stamp(lab.get('utc')),
                  f"Розраховано {len(rows)}/{len(lab.get('status',{}))} · пройшли відбір / перевірено"]
         for s,r in rows.items():
             t = r.get('test') or {}

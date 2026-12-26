@@ -103,5 +103,7 @@ def report():
         if future:
             dt,title = future[0]
             lines.append(f'{dt.astimezone(UTC):%d.%m %H:%M} UTC · {title[:75]}')
+    import free26
+    lines.extend(free26.report(now))
     lines.append('CALENDAR_UNKNOWN блокує новий вхід. Це перевірка календаря, не сигнал.')
     return '\n'.join(lines)
