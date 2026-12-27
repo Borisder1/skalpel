@@ -55,6 +55,10 @@ def breaks(rows,s):
     return times
 
 
+class GeometryError(ValueError):
+    """The remaining absolute targets no longer support this entry."""
+
+
 def path(rows,offset,s,stop,ctx,trigger,rates,cfg,structure,fx=False,stress=1):
     entry=rows[offset][1]
     unit=s*(entry-stop)
@@ -62,7 +66,7 @@ def path(rows,offset,s,stop,ctx,trigger,rates,cfg,structure,fx=False,stress=1):
     if ctx.get('plan28') and unit>0:
         tp1,tp2=[s*(target-entry)/unit for target in ctx['plan28']]
     if not (unit>0 and 0<trigger<2.30<tp1<tp2 and entry+s*tp2*unit>0):
-        raise ValueError('geometry')
+        raise GeometryError('geometry')
     # Explicit scenarios, no inference of zero transaction cost from missing quotes.
     spread=float(ctx.get('spread_pips') or 0)*(.01 if ctx.get('yen') else .0001) if fx else 0
     if fx and (ctx.get('spread_pips') is None or spread<0):
@@ -71,7 +75,8 @@ def path(rows,offset,s,stop,ctx,trigger,rates,cfg,structure,fx=False,stress=1):
     slip=.0001 if fx else .0002
     def cost(p):
         return stress*(p*(fee+slip)+spread*.5)/unit
-    budget=1+cost(entry)+cost(stop)
+    # Keep the initial risk denominator fixed when stressing execution.
+    budget=1+(cost(entry)+cost(stop))/stress
     risk=float(ctx.get('risk28') or (10 if fx else cfg['risk']))
     qty=min(risk/(unit+.0011*entry),(3000 if fx else cfg['cap'])/entry)
     gross=carry=0.
@@ -135,7 +140,15 @@ def run(rows,rates,ctx,side,stop,cfg,fx=False):
             if not i:
                 raise ValueError('crossed stop')
             continue
-        result[mode]=path(rows,i,s,stop,ctx,cfg['trigger'],rates,cfg,structure,fx)
+        try:
+            result[mode]=path(rows,i,s,stop,ctx,cfg['trigger'],rates,cfg,structure,fx)
+            if mode=='confirm':
+                result['confirm125']=path(rows,i,s,stop,ctx,1.25,rates,cfg,structure,fx)
+        except GeometryError:
+            if not i:
+                raise
+            # A late fill can leave insufficient room for the planned ladder.
+            continue
     for t in ARMS:
         result[str(t)]=path(rows,0,s,stop,ctx,t,rates,cfg,structure,fx)
     result['stress']=path(rows,0,s,stop,ctx,cfg['trigger'],rates,cfg,structure,fx,2)
@@ -147,7 +160,8 @@ def summarize(records,full):
     usable=[]
     exclusions=Counter()
     for record in records:
-        a=record['arms']
+        # Preserve the original V28 intersection for longitudinal comparisons.
+        a={k:v for k,v in record['arms'].items() if k!='confirm125'}
         if full and any(v['open'] for v in a.values()):
             exclusions['need_tail']+=1
         elif any(v['amb'] for v in a.values()):
@@ -175,7 +189,7 @@ def regimes(records):
     # Fixed policies, no fitting on the reporting window. Skip is zero per opportunity.
     groups=defaultdict(list)
     for x in records:
-        a=x['arms']
+        a={k:v for k,v in x['arms'].items() if k!='confirm125'}
         if any(v['amb'] or v['open'] for v in a.values()):
             continue
         regime=x['regime']
@@ -190,3 +204,60 @@ def regimes(records):
         groups[regime].append((a['market']['r'],a.get(mode,{}).get('r',0.)))
     return {k:[len(v),round(fmean(x for x,y in v),5),round(fmean(y for x,y in v),5)]
             for k,v in groups.items()}
+
+
+def paired(records):
+    """Marked at 8h from the same origin. Only the two compared paths can veto a row."""
+    out={}
+    for name in ('confirm','confirm125','retest',*map(str,ARMS),'stress'):
+        deltas=[]
+        baseline=[]
+        taken=[]
+        for row in records:
+            a=row['short']
+            b=a['market']
+            alternative=a.get(name)
+            if b['amb'] or (alternative and alternative['amb']):
+                continue
+            deltas.append((alternative['r'] if alternative else 0.)-b['r'])
+            if alternative:
+                baseline.append(b['r'])
+                taken.append(alternative['r'])
+        out[name]=dict(eligible=len(deltas),n=len(taken),
+                       ambiguous=len(records)-len(deltas),
+                       base=round(fmean(baseline),5) if baseline else None,
+                       arm=round(fmean(taken),5) if taken else None,
+                       delta=round(fmean(deltas),5) if deltas else None)
+    return out
+
+
+def relative_strength(records):
+    """Signed returns stored before the veto, never impute missing values from survivors."""
+    out={}
+    for side in ('LONG','SHORT'):
+        vals=[(x['rs'],x['short']['market']['r']) for x in records
+              if x['side']==side and x.get('rs') is not None and isfinite(x['rs'])
+              and not x['short']['market']['amb']]
+        if not vals:
+            continue
+        out[side]={'n':len(vals)}
+        for threshold in (.01,.015,.02):
+            excluded=[y for rs,y in vals if rs < -threshold]
+            out[side][str(threshold)]=[len(excluded),round(-sum(excluded)/len(vals),5)]
+    return out
+
+
+def protection(records):
+    """Isolate the exit change while holding M5 entry timing fixed."""
+    pairs=[]
+    for row in records:
+        a=row['short']
+        if 'confirm' in a and 'confirm125' in a:
+            x,y=a['confirm'],a['confirm125']
+            if not (x['amb'] or y['amb']):
+                pairs.append((x['r'],y['r']))
+    if not pairs:
+        return dict(n=0)
+    return dict(n=len(pairs),base=round(fmean(x for x,y in pairs),5),
+                arm=round(fmean(y for x,y in pairs),5),
+                delta=round(fmean(y-x for x,y in pairs),5))
