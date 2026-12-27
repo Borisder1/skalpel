@@ -12,6 +12,7 @@ SKALPEL V15.0 — Мультимодальний AI-Оракул & Генера�
 """
 
 import os
+import audit27
 import base64
 import requests
 import pandas as pd
@@ -206,6 +207,7 @@ def ask_vision_oracle(
                 }],
                 "generationConfig": {"temperature": 0.2, "maxOutputTokens": 90},
             }
+            audit27.attempt('Gemini')
             resp = requests.post(url, json=payload, timeout=10)
             if resp.status_code == 200:
                 raw_txt = (
@@ -222,6 +224,7 @@ def ask_vision_oracle(
 
         # 2. OpenRouter Free Auto-Router (openrouter/free — ніколи не ламається при ротації безкоштовних моделей)
         if OPENROUTER_API_KEY:
+            audit27.attempt('OpenRouter')
             resp = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
@@ -245,6 +248,7 @@ def ask_vision_oracle(
 
         # 3. NVIDIA NIM авто-модель (якщо ключ заданий і модель доступна)
         if nvidia_model:
+            audit27.attempt('NVIDIA vision')
             resp = requests.post(
                 "https://integrate.api.nvidia.com/v1/chat/completions",
                 headers={"Authorization": f"Bearer {NVIDIA_API_KEY}", "Content-Type": "application/json"},

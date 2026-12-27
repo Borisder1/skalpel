@@ -1,5 +1,6 @@
 import json
 import os
+import audit27
 import time
 from datetime import datetime, timezone
 
@@ -57,6 +58,7 @@ def generate_ai_signal(exchange, symbols, timeframe="15m"):
     def call_ai_api_with_retry(max_retries=2):
         for attempt in range(max_retries):
             try:
+                audit27.attempt('NVIDIA text')
                 return client.chat.completions.create(
                     model=model,
                     messages=[
@@ -156,6 +158,7 @@ def evaluate_specific_setup(exchange, symbol, direction, entry, sl, tp, atr):
     def call_ai_api_with_retry(max_retries=2):
         for attempt in range(max_retries):
             try:
+                audit27.attempt('NVIDIA text')
                 return client.chat.completions.create(
                     model=model,
                     messages=[

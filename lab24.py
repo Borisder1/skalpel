@@ -34,7 +34,8 @@ def history(root,symbol,fx):
         if data[i-1][0]-data[i][0]!=STEP:
             data=data[:i]
             break
-    return data[::-1]
+    data.reverse()
+    return data
 
 
 def estimate(trades):
@@ -85,6 +86,13 @@ def batch(root,now,cache):
     for symbol in [*fx,*UNIVERSE]:
         try:
             is_fx=symbol in fx
+            # Retry missing histories without rereading completed 11k-bar series every 2 min.
+            previous = cache.get(symbol)
+            if (previous and len(previous)==4 and previous[0][0]==now//86400000
+                    and 0<=now-previous[3]<STEP):
+                report['research'][symbol]=previous[1]
+                report['status'][symbol]=previous[2]
+                continue
             rows=history(root,symbol,is_fx)
             if len(rows)<400 or rows[-1][0]+STEP>now:
                 raise ValueError('history')
@@ -97,6 +105,7 @@ def batch(root,now,cache):
             report['research'][symbol]=cache[symbol][1]
             report['status'][symbol]=dict(bars=len(rows),end=rows[-1][0]+STEP,
                                             regime=frame(rows,len(rows)-1,STEP,is_fx)['regime'])
+            cache[symbol]=(key,report['research'][symbol],report['status'][symbol],now)
         except Exception as exc:
             report['status'][symbol]=dict(error=type(exc).__name__)
             print('FACTORY24_SKIP',symbol,type(exc).__name__,flush=True)
