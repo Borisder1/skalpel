@@ -13,8 +13,10 @@ import requests
 BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📓 Demo','journal'),('🔬 Тести','lab')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
+           (('💰 PnL','pnl'),('🔍 Фільтри','gates')),
+           (('📐 Моделі','ml'),('💹 Спреди','quotes'),('🤖 API','usage')),
            (('🩺 Стан','panel'),('📅 Календар','calendar')))
-COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','status','ml'}
+COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','v27','status','ml'}
 JOBS = queue.Queue(maxsize=4)
 OWNER = ''
 
@@ -84,6 +86,12 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd in ('pnl','gates','usage'):
+        import audit27
+        return audit27.render(read(root,'research194.json'),cmd)
+    if cmd=='quotes':
+        import fx27
+        return fx27.report()
     if cmd=='calendar':
         import calendar26
         return calendar26.report()
@@ -104,6 +112,9 @@ def report(root,cmd):
             gain = score.get('gain')
             value = f'{gain:+.5f}' if gain is not None else 'замало даних'
             lines.append(f"{sym} · n={score.get('n','—')} · {value}")
+            compare = score.get('models27',{})
+            if compare.get('n'):
+                lines.append(f"Без перекриття n={compare['n']} · Δ логіт {compare['logit']} · Δ групи {compare['bins']} · {compare['status']}")
         if not lab.get('research'):
             lines.append('Очікуємо розрахунок')
         return '\n'.join(lines)
@@ -145,8 +156,9 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V26  /  Bybit Demo','RAM воркера · '+ram(),
-        'Економічний календар · /calendar',
+    return '\n'.join(['SKALPEL V27  /  Bybit Demo','RAM воркера · '+ram(),
+        'Demo /pnl · симуляції /gates · моделі /ml',
+        'Календар /calendar · FX /quotes · AI /usage',
         'Сканер · '+updated('QUALITY194'),
         f"Охоплення {q.get('checked','—')}/{q.get('target','—')} · {q.get('coverage_pct','—')}% за {q.get('cycles','—')} циклів",
         f"Ліміти API {q.get('limits','—')} · пропуски "+str(q.get('misses',{})),

@@ -6,6 +6,7 @@ import json
 import market_sources
 import calendar26
 import free26
+import fx27
 import fx_signals
 import os
 import math
@@ -114,6 +115,9 @@ def scan(db,sym,now,info,rows,frames,submit,calendar_file):
                           name,bucket+M15,ctx['stop'],json.dumps(ctx,allow_nan=False)))
         db.execute('INSERT OR REPLACE INTO scans VALUES(?,?,?)',(sym,bucket,reason))
         db.execute('INSERT OR REPLACE INTO details191 VALUES(?,?,?)',(sym,bucket,json.dumps(diagnostics)))
+    if submit:
+        fx27.observe(sym,finished/1000,(float(quote['ask1Price'])+float(quote['bid1Price']))/2,
+                     diagnostics.get('spread_pips',-1))
     print('FX_SCAN',sym,reason,json.dumps(diagnostics))
     if samples and submit:
         try:
@@ -196,6 +200,11 @@ def cycle(db,now,submit=None,cache=None,calendar_file=None):
                     scan(db,sym,now,cache[sym][1],rows,frames,submit,calendar_file)
                 except Exception as exc:
                     print('FX_SKIP',sym,type(exc).__name__)
+    if submit:
+        try:
+            fx27.schedule()
+        except RuntimeError:
+            print('FX27_SKIP')
     with db:
         db.execute('INSERT OR REPLACE INTO health19 VALUES(?,?,?,?,?)',
                    (bucket,len(FX),db.execute('SELECT count(*) FROM scans WHERE bucket=?',(bucket,)).fetchone()[0],0,0))
@@ -206,7 +215,7 @@ def cycle(db,now,submit=None,cache=None,calendar_file=None):
 def run(directory,submit=None):
     calendar_file=restore_calendar(directory)
     if submit:
-        print("V26.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
+        print("V27.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
         print("FX_CALENDAR", {symbol:calendar_gate(symbol,calendar_file) for symbol in FX})
     cache={}
     startup=True

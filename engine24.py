@@ -117,6 +117,31 @@ def score_local(samples,holdout,weights):
     return dict(n=len(holdout),gain=round(gain,6))
 
 
+def compare27(samples,events,weights):
+    # Train-only smoothed probability by trend direction and relative volume.
+    if len(samples)<40 or not events:
+        return dict(n=0,status='COLLECT')
+    prior = fmean(y>0 for _,y in samples)
+    buckets = {}
+    for x,y in samples:
+        cell = buckets.setdefault((x[1]>0,x[2]>0),[0,0])
+        cell[0] += int(y>0)
+        cell[1] += 1
+    free = 0
+    gains = []
+    for i,x,y in events:
+        if i<free:
+            continue
+        free = i+16
+        wins,n = buckets.get((x[1]>0,x[2]>0),(0,0))
+        pred = (wins+20*prior)/(n+20)
+        target = int(y>0)
+        gains.append(tuple((prior-target)**2-(p-target)**2 for p in (probability(weights,x),pred)))
+    a,b = (round(fmean(v),6) for v in zip(*gains))
+    return dict(n=len(gains),logit=a,bins=b,status='COLLECT' if len(gains)<50 else
+                'REVIEW' if max(a,b)>0 else 'HOLD')
+
+
 def run(rows,fx=False,*,diagnostics=False):
     bars=_validated(rows)
     n=len(bars)
@@ -126,6 +151,7 @@ def run(rows,fx=False,*,diagnostics=False):
     windows=[{} for _ in range(3)]
     samples=[]
     holdout=[]
+    timed=[]
     fee=.00075
     for j,(first,last) in enumerate(zip(edges,edges[1:])):
         for i in range(first,last-8):
@@ -137,6 +163,8 @@ def run(rows,fx=False,*,diagnostics=False):
                     r=trade(bars,i,s,max(f['atr']*1.5,bars[i+1][1]*(.0008 if fx else .003)),2,16,fee)
                     if r is not None:
                         (samples if j==0 else holdout).append((x,r[0]))
+                        if j==2 and not r[2]:
+                            timed.append((i,x,r[0]))
     weights=fit(samples)
     def evaluate(j,params):
         k,s,m,tp,hold,gate=params
@@ -178,6 +206,7 @@ def run(rows,fx=False,*,diagnostics=False):
                       status='REVIEW' if control['n']>=20 and control['double']>0 else 'HOLD')
     if diagnostics:
         report["local_ml"]=score_local(samples,holdout,weights)
+        report["local_ml"]["models27"]=compare27(samples,timed,weights)
     return report
 
 

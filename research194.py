@@ -15,6 +15,7 @@ import discovery23
 import universe23
 import entry21
 import racer20
+import audit27
 import review20
 import replay194
 from market_transport import PACER
@@ -185,6 +186,12 @@ def _worker(root, ledger, cfg):
                               PACER.interval<=.25 and PACER.pause<=time.monotonic())
                     state['DEMO20'] = dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),data=demo)
                     record('DRIFT20',demo['drift'])
+                    try:
+                        record('PNL27',audit27.demo(demo['trades']))
+                        record('EXITS27',audit27.exits(demo['trades']))
+                        record('GATES27',audit27.trials(root/'strategy_lab_v1.db'))
+                    except Exception as exc:
+                        print('AUDIT27_SKIP',type(exc).__name__)
                     print('CLOSES201',sum(r['closed'] is not None for r in demo['trades']),
                           len(demo['trades']),sum('fee' in r for r in demo['trades']))
                     for market,file in [('CRYPTO','strategy_lab_v1.db'),('FX','fx_paper.db')]:
