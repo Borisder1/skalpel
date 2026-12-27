@@ -153,7 +153,7 @@ def walk28(events,n):
     return reports
 
 
-def run(rows,fx=False,*,diagnostics=False):
+def run(rows,fx=False,*,diagnostics=False,start281=None):
     bars=_validated(rows)
     n=len(bars)
     if n<400:
@@ -221,6 +221,9 @@ def run(rows,fx=False,*,diagnostics=False):
                       status='REVIEW' if control['n']>=20 and control['double']>0 else 'HOLD')
     if diagnostics:
         report["local_ml"]=score_local(samples,holdout,weights)
+        if start281 is not None:
+            from study281 import evaluate as study
+            report["local_ml"]["research281"]=study(bars,fx,start281,trade,summary,active)
         report["local_ml"]["walk28"]=walk28(history28,n)
         report["local_ml"]["models27"]=compare27(samples,timed,weights)
     return report

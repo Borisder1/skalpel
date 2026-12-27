@@ -105,7 +105,7 @@ def load(file,fx,cfg,cache,now,allow):
             first=sim.run(rows,rates(events),ctx,side,stop,cfg,fx)
             f=ctx.get('entry21') or {}
             regime=f.get('regime') if f.get('asof')==start-15*MIN else None
-            cache[key]=dict(start=start,side=side,causes=sim.causes(ctx,gate),regime=regime,
+            cache[key]=dict(start=start,side=side,rs=ctx.get('rs281'),causes=sim.causes(ctx,gate),regime=regime,
                             arms=first,short=first,tail=any(x['open'] for x in first.values()))
             if cache[key]['tail']:
                 pending.append(key)
@@ -161,7 +161,8 @@ def load(file,fx,cfg,cache,now,allow):
     early=sim.summarize([dict(v,arms=v['short']) for v in records],False)
     return dict(rows=len(jobs),loaded=len(cache),invalid=len(cache)-len(records),
                 pending=sum(v['tail'] for v in records),
-                full=full,early=early,regimes=sim.regimes(complete)),bool(counts['fetch'])
+                full=full,early=early,regimes=sim.regimes(complete),
+                pairs=sim.paired(records),protection=sim.protection(records),rs=sim.relative_strength(records)),bool(counts['fetch'])
 
 
 def worker(root,cfg):
@@ -187,6 +188,9 @@ def worker(root,cfg):
                     r=report[label]
                     print('REPLAY28',label,r['loaded'],r['rows'],r['pending'],json.dumps(r['early']['arms']),flush=True)
                     print('COVER28',label,r['invalid'],r['early']['excluded'],r['full']['n'],json.dumps(r['regimes']),flush=True)
+                    print('PAIRS281',label,json.dumps(r['pairs'],separators=(',',':')),flush=True)
+                    print('EXIT281',label,json.dumps(r['protection']),flush=True)
+                    print('RS281',label,json.dumps(r['rs']),flush=True)
                     print('REASONS28',label,json.dumps(r['early']['reasons']),flush=True)
         except Exception as exc:
             print('WORKER28_SKIP',type(exc).__name__)
@@ -231,6 +235,11 @@ def losses(rows,page=1):
 
 
 def report(cmd,state,replay,lab):
+    if cmd in ('ideas','forward'):
+        from study281 import render
+        return render(lab,cmd=='forward')
+    if cmd=='pairs':
+        return pair_report(replay)
     if cmd.startswith('losses'):
         items=cmd.split()
         if len(items)>1 and items[1] not in {str(i) for i in range(1,11)}:
@@ -258,7 +267,7 @@ def report(cmd,state,replay,lab):
             if slip:
                 lines.append(f'Оцінка ковзання від найкращої ціни {sum(slip)/len(slip):.2f} б.п.')
         return '\n'.join(lines)
-    lines=['V28 · симуляція M1 · '+replay.get('utc','очікуємо дані')]
+    lines=['V28.1 · симуляція M1 · '+replay.get('utc','очікуємо дані')]
     for label in ('crypto','fx'):
         r=replay.get(label)
         if not r:
@@ -283,4 +292,28 @@ def report(cmd,state,replay,lab):
                     lines.append(f"{k} · {v['n']} · {v['per']:+.3f} · {v['delta']:+.3f}")
         for k,(n,a,b) in r['regimes'].items():
             lines.append(f'{k} · {n} · база {a:+.3f}R / режим {b:+.3f}R')
+    return '\n'.join(lines)
+
+
+def pair_report(replay):
+    lines=['V28.1 · M1 · оцінка через 8 год · '+replay.get('utc','очікуємо'),
+           'Входи/придатні · база → тест на тих самих входах · Δ на можливість, R',
+           'Пропуск = 0. Неоднозначні свічки відкинуто лише для цієї пари.']
+    for label in ('crypto','fx'):
+        r=replay.get(label,{})
+        if not r.get('pairs'):
+            continue
+        lines.append(f"{label} · оброблено {r['loaded']}/{r['rows']}")
+        for k,v in r['pairs'].items():
+            means=f"{v['base']:+.3f} → {v['arm']:+.3f}" if v['n'] else '—'
+            gain=f"{v['delta']:+.3f}" if v['eligible'] else '—'
+            lines.append(f"{k} · {v['n']}/{v['eligible']} · {means} · {gain}")
+        t=r.get('protection',{})
+        if t.get('n'):
+            lines.append(f"Той самий M5 · захист 1,25R · {t['n']} · {t['base']:+.3f} → {t['arm']:+.3f} · Δ {t['delta']:+.3f}R")
+        for side,d in r.get('rs',{}).items():
+            lines.append(f"BTC_RS {side} · нових {d['n']} · відсіяно / Δ до входу без фільтра")
+            for key in ('0.01','0.015','0.02'):
+                n,delta=d[key]
+                lines.append(f"{float(key)*100:g}% · {n} / {delta:+.3f}R")
     return '\n'.join(lines)

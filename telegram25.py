@@ -13,7 +13,8 @@ import requests
 BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📓 Demo','journal'),('🔬 Тести','lab')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
-           (('🧪 V28','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
+           (('🧪 V28.1','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
+           (('📊 Входи','pairs'),('💡 Ідеї','ideas'),('⏳ Вперед','forward')),
            (('🔎 Причини','reasons'),('📐 Періоди','walk')),
            (('💰 PnL','pnl'),('🔍 Фільтри','gates')),
            (('📐 Моделі','ml'),('💹 Спреди','quotes'),('🤖 API','usage')),
@@ -88,7 +89,7 @@ def sides(row):
 
 
 def report(root,cmd):
-    if cmd.split()[0] in ('replay','losses','health28','reasons','walk','v28'):
+    if cmd.split()[0] in ('replay','losses','health28','reasons','walk','v28','pairs','ideas','forward'):
         import lab28
         return lab28.report(cmd,read(root,'research194.json'),read(root,'replay28.json'),read(root,'research24.json'))
     if cmd in ('pnl','gates','usage'):
@@ -161,7 +162,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V28  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V28.1  /  Bybit Demo','RAM воркера · '+ram(),
+        'V28.1 /pairs · /ideas · /forward',
         'V28 /replay · /losses · /reasons · /walk · /health28',
         'Demo /pnl · симуляції /gates · моделі /ml',
         'Календар /calendar · FX /quotes · AI /usage',

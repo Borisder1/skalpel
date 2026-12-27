@@ -253,7 +253,7 @@ class Lab:
                     entry = float(rows[-1][4])
                     ctx = realistic_rr(rows[:-1],side,entry,stop,seed['atr'],
                                        seed.get('wall'),seed.get('touches',0))
-                    ctx.update(entry=entry, plan28=seed.get('plan28'), checks=seed.get('checks',{}), birth_metrics=seed.get('birth_metrics'), features=seed.get('features'), pattern=seed['pattern'], regime=seed['regime'],
+                    ctx.update(entry=entry, rs281=seed.get('rs281'), plan28=seed.get('plan28'), checks=seed.get('checks',{}), birth_metrics=seed.get('birth_metrics'), features=seed.get('features'), pattern=seed['pattern'], regime=seed['regime'],
                                tp1=float(tp1), tp2=float(tp2), atr=seed['atr'])
                     try:
                         from entry21 import features
