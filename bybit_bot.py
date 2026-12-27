@@ -981,6 +981,11 @@ def execute_demo_order(exchange, symbol, direction, entry, sl, tp1, tp2, risk_pc
         # Path A Reboot: Market Order для гарантованого виконання на DEMO
         if isinstance(factors, dict):
             factors = dict(factors, _entry_quote=entry)
+        try:
+            import lab28
+            lab28.book(ob,direction,float(qty_str))
+        except Exception as exc:
+            print("BOOK28_SKIP",type(exc).__name__)
         order = execution.submit(exchange, symbol, side, float(qty_str), {
             "kind": "entry", "direction": direction, "sl": float(sl), "tp1": float(tp1),
             "tp2": float(tp2), "fib": config.get("fib_level", .5),
@@ -1588,6 +1593,11 @@ def run_bot():
         lab24.start(_data_dir)
     except Exception as exc:
         print('RESEARCH24_DISABLED',type(exc).__name__)
+    try:
+        import lab28
+        lab28.start(_data_dir,startup_config)
+    except Exception as exc:
+        print('REPLAY28_DISABLED',type(exc).__name__)
     cycle_index = 0
     filter_manager = AdaptiveFilterManager()
     clock = CandleClock()
@@ -1599,7 +1609,7 @@ def run_bot():
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V27.0 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V28.0 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -2331,6 +2341,8 @@ def run_bot():
                             default_tp1_rr=float(CONFIG.get("tp1_rr", 3.0)),
                             default_tp2_rr=float(CONFIG.get("tp2_rr", 4.8)),
                         )
+                        if symbol in seeds:
+                            seeds[symbol]['plan28'] = [float(tp1_p),float(tp2_p)]
                         setup.tp1 = tp1_p
                         setup.tp2 = tp2_p
 
@@ -2806,7 +2818,7 @@ def run_bot():
             except Exception as exc:
                 print("RESEARCH194_ERROR", type(exc).__name__)
         if api_alert.due(not healthy or cycle_rate_limits > 0):
-            send_telegram_message(f"⚠️ SKALPEL V27.0 · 3 проблемні цикли поспіль. "
+            send_telegram_message(f"⚠️ SKALPEL V28.0 · 3 проблемні цикли поспіль. "
                                   f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
                                   f"ліміти {cycle_rate_limits}, режим {regime_name}")
         print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,

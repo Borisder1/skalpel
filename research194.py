@@ -188,6 +188,8 @@ def _worker(root, ledger, cfg):
                     record('DRIFT20',demo['drift'])
                     try:
                         record('PNL27',audit27.demo(demo['trades']))
+                        import lab28
+                        record('DRIFT28',lab28.drift(demo['trades']))
                         record('EXITS27',audit27.exits(demo['trades']))
                         record('GATES27',audit27.trials(root/'strategy_lab_v1.db'))
                     except Exception as exc:

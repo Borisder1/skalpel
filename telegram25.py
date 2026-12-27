@@ -13,10 +13,12 @@ import requests
 BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📓 Demo','journal'),('🔬 Тести','lab')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
+           (('🧪 V28','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
+           (('🔎 Причини','reasons'),('📐 Періоди','walk')),
            (('💰 PnL','pnl'),('🔍 Фільтри','gates')),
            (('📐 Моделі','ml'),('💹 Спреди','quotes'),('🤖 API','usage')),
            (('🩺 Стан','panel'),('📅 Календар','calendar')))
-COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','v27','status','ml'}
+COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','v27','v28','status','ml'}
 JOBS = queue.Queue(maxsize=4)
 OWNER = ''
 
@@ -86,6 +88,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd.split()[0] in ('replay','losses','health28','reasons','walk','v28'):
+        import lab28
+        return lab28.report(cmd,read(root,'research194.json'),read(root,'replay28.json'),read(root,'research24.json'))
     if cmd in ('pnl','gates','usage'):
         import audit27
         return audit27.render(read(root,'research194.json'),cmd)
@@ -156,7 +161,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V27  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V28  /  Bybit Demo','RAM воркера · '+ram(),
+        'V28 /replay · /losses · /reasons · /walk · /health28',
         'Demo /pnl · симуляції /gates · моделі /ml',
         'Календар /calendar · FX /quotes · AI /usage',
         'Сканер · '+updated('QUALITY194'),
@@ -263,7 +269,7 @@ def run(root,token):
                         print('TG25_CHART_SKIP',type(exc).__name__,flush=True)
                         text = 'Графік недоступний. Перевірте дані або повторіть пізніше.'
             else:
-                text = report(root,action)
+                text = report(root,cmd if action=='losses' else action)
             send(token,text,photo)
             kind = 'photo' if photo else 'text'
             print('TG25_SENT',kind,flush=True)

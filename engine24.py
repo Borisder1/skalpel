@@ -142,6 +142,17 @@ def compare27(samples,events,weights):
                 'REVIEW' if max(a,b)>0 else 'HOLD')
 
 
+def walk28(events,n):
+    # Train on all preceding resolved labels. Purge 16 bars at every boundary.
+    reports=[]
+    for j in (3,4,5):
+        lo,hi=n*j//6,n*(j+1)//6
+        train=[(x,y) for i,x,y in events if i+16<lo]
+        test=[e for e in events if lo<=e[0] and e[0]+16<hi]
+        reports.append(compare27(train,test,fit(train)))
+    return reports
+
+
 def run(rows,fx=False,*,diagnostics=False):
     bars=_validated(rows)
     n=len(bars)
@@ -152,6 +163,7 @@ def run(rows,fx=False,*,diagnostics=False):
     samples=[]
     holdout=[]
     timed=[]
+    history28=[]
     fee=.00075
     for j,(first,last) in enumerate(zip(edges,edges[1:])):
         for i in range(first,last-8):
@@ -159,10 +171,13 @@ def run(rows,fx=False,*,diagnostics=False):
             for k,s in f['signals'].items():
                 x=vector(f,s)
                 windows[j].setdefault((k,s),[]).append((i,f['atr'],x))
-                if (j==0 or (diagnostics and j==2)) and i+16<last:
+                if (j==0 or diagnostics) and i+16<last:
                     r=trade(bars,i,s,max(f['atr']*1.5,bars[i+1][1]*(.0008 if fx else .003)),2,16,fee)
                     if r is not None:
-                        (samples if j==0 else holdout).append((x,r[0]))
+                        if j!=1:
+                            (samples if j==0 else holdout).append((x,r[0]))
+                        if diagnostics and not r[2]:
+                            history28.append((i,x,r[0]))
                         if j==2 and not r[2]:
                             timed.append((i,x,r[0]))
     weights=fit(samples)
@@ -206,6 +221,7 @@ def run(rows,fx=False,*,diagnostics=False):
                       status='REVIEW' if control['n']>=20 and control['double']>0 else 'HOLD')
     if diagnostics:
         report["local_ml"]=score_local(samples,holdout,weights)
+        report["local_ml"]["walk28"]=walk28(history28,n)
         report["local_ml"]["models27"]=compare27(samples,timed,weights)
     return report
 
