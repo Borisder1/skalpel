@@ -86,3 +86,9 @@ def report():
         if 'pips' in r:
             lines.append(f"Спред {r['pips']} п. · Bybit {r.get('bybit_pips','—')} п. · різниця цін {r.get('delta_bps','—')} б.п.")
     return '\n'.join(lines)
+
+
+def latest():
+    """Read-only copy for the research collector. Does not trigger a quote request."""
+    with _lock:
+        return {k:v.copy() for k,v in _results.items()}

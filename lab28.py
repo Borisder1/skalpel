@@ -113,6 +113,11 @@ def load(file,fx,cfg,cache,now,allow):
                     cache[key]['observation']=study29.observation(ctx,start,side,symbol,stop,rows,first)
                 except (TypeError,KeyError,ValueError,AttributeError,ArithmeticError):
                     cache[key]['observation']=None
+            try:
+                import stops30
+                cache[key]['stop30']=stops30.sample(symbol,start,side,stop,ctx,regime,rows,rates(events),fx)
+            except Exception:
+                cache[key]['stop30']=None
             if cache[key]['tail']:
                 pending.append(key)
         except (ValueError,KeyError,TypeError,IndexError,ArithmeticError,zlib.error):
@@ -191,6 +196,25 @@ def worker(root,cfg):
                             print('MODEL29',json.dumps(result,allow_nan=False),flush=True)
                         except Exception as exc:
                             print('MODEL29_SKIP',type(exc).__name__,flush=True)
+                        try:
+                            import evidence30
+                            report['flow30']=evidence30.flow(root,int(time.time()*1000))
+                            print('FLOW30',json.dumps(report['flow30'],allow_nan=False),flush=True)
+                        except Exception as exc:
+                            print('FLOW30_SKIP',type(exc).__name__,flush=True)
+                    if r['loaded']==r['rows']:
+                        try:
+                            import stops30
+                            rows30=[v['stop30'] for v in caches[label].values() if v and v.get('stop30')]
+                            r['stops30']=stops30.compare(rows30)
+                            print('STOPS30',label,json.dumps(r['stops30'],separators=(',',':'),allow_nan=False),flush=True)
+                            if label=='crypto':
+                                import evidence30
+                                boundary,trial=evidence30.archive(root,rows30,int(time.time()*1000))
+                                report['future30']=dict(start=boundary,report=stops30.compare(trial))
+                                print('FUTURE30',json.dumps(report['future30']),flush=True)
+                        except Exception as exc:
+                            print('STOPS30_SKIP',label,type(exc).__name__,flush=True)
                 except Exception as exc:
                     print('REPLAY28_SKIP',label,type(exc).__name__)
             tmp=root/'replay28.tmp'

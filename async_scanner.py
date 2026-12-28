@@ -161,6 +161,12 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
     counts = Counter()
     latency = []
     from functools import partial
+    if any(tf=='15m' and limit>=50 for tf,limit in timeframes_and_limits):
+        try:
+            from kline30 import feed
+            feed.request(symbols)
+        except Exception as exc:
+            print('KLINE30_SKIP',type(exc).__name__)
     timings = []
     fetch = partial(_fetch_kline_direct, timings=timings)
     budget = len(symbols) * len(timeframes_and_limits) * PACER.interval + 8
@@ -174,7 +180,7 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
             try:
                 rows, mode, elapsed = fut.result()
                 counts[mode] += 1
-                if mode != 'hit':
+                if mode not in ('hit','ws15'):
                     latency.append(elapsed)
                 if rows:
                     results[tf][sym] = rows
@@ -184,6 +190,7 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
         PACER.recover()
     if stats is not None:
         stats.update(counts)
+        stats.setdefault("ws15",0)
         stats.update(cache_keys=len(CACHE.rows), interval_ms=round(PACER.interval*1000),
                      task_p95_ms=sorted(latency)[math.ceil(.95*len(latency))-1] if latency else 0,
                      http_p95_ms=sorted(timings)[math.ceil(.95*len(timings))-1] if timings else 0,

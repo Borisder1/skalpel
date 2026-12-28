@@ -5,6 +5,7 @@ import random
 import threading
 import time
 import requests
+from kline30 import feed
 
 from strategy_diagnostics import M15, H4, quality
 
@@ -109,6 +110,13 @@ def load(symbol, tf, limit, fetch, errors, deadline):
         return old, 'hit', 0
     delta = (bucket-old[-1][0])//step if old else limit
     incremental = old and len(old) == limit and 0 <= delta < limit-5
+    # Never infer a closed candle from a previously forming one.
+    if tf=='15m' and incremental and delta==0:
+        tail=feed.tail(symbol,old[-1],now)
+        if tail is not None:
+            rows=old[:-1]+[tail]
+            if not quality(rows,step,int(time.time()*1000)):
+                return rows,'ws15',0
     size = max(5, delta+3) if incremental else limit
     for attempt in range(2):
         _, _, rows = fetch(symbol, tf, size, errors, deadline=deadline, attempt=attempt)
@@ -118,6 +126,8 @@ def load(symbol, tf, limit, fetch, errors, deadline):
             issue = quality(rows, step, int(time.time()*1000))
             if not issue:
                 CACHE.put(key, rows)
+                if tf=='15m':
+                    feed.refreshed(symbol,int(time.time()*1000))
             elif attempt == 0 and issue != 'SHORT_HISTORY':
                 errors[symbol, tf, attempt] = issue
                 size, incremental = limit, False
