@@ -15,6 +15,8 @@ BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
            (('🧪 Повтор','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
            (('📊 Входи','pairs'),('💡 Ідеї','ideas'),('⏳ Вперед','forward')),
+           (('🛡 V30','v30'),('📏 Стопи','stops'),('⚖️ FX пари','fxcompare')),
+           (('🧭 Режими','regimes'),('📊 Потік M5','flowtest')),
            (('🎯 M5','m5'),('🌊 Потік','flow'),('💱 Ціна FX','fxcost'),('📉 Ризик','risk29')),
            (('🔎 Причини','reasons'),('📐 Періоди','walk')),
            (('💰 PnL','pnl'),('🔍 Фільтри','gates')),
@@ -90,6 +92,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd in ('v30','stops','fxcompare','regimes','flowtest'):
+        from view30 import show
+        return show(cmd,read(root,'research194.json'),read(root,'replay28.json'))
     if cmd=='forward':
         new=read(root,'research194.json').get('FORWARD29',{}).get('data')
         if new and new.get('groups'):
@@ -171,7 +176,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V29.0  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V30.0  /  Bybit Demo','RAM воркера · '+ram(),
+        'V30 /v30 · /stops · /regimes · /fxcompare · /flowtest',
         'V29 /m5 · /flow · /fxcost · /risk29',
         'V28.1 /pairs · /ideas · /forward',
         'V28 /replay · /losses · /reasons · /walk · /health28',

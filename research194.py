@@ -221,6 +221,11 @@ def _worker(root, ledger, cfg):
                         print('COLLECT29',study29.collect(root,state,int(time.time()*1000)),flush=True)
                     except Exception as exc:
                         print('RISK29_SKIP',type(exc).__name__)
+                    try:
+                        import stops30
+                        record('GUARD30',stops30.monitor(demo['trades']))
+                    except Exception as exc:
+                        print('GUARD30_SKIP',type(exc).__name__)
                     print('CLOSES201',sum(r['closed'] is not None for r in demo['trades']),
                           len(demo['trades']),sum('fee' in r for r in demo['trades']))
                     for market,file in [('CRYPTO','strategy_lab_v1.db'),('FX','fx_paper.db')]:
@@ -247,6 +252,12 @@ def _worker(root, ledger, cfg):
                     dirty = True
                 except Exception as exc:
                     print('FX22_SKIP',type(exc).__name__)
+                try:
+                    import evidence30
+                    record('FX30',evidence30.compare_fx(root,int(time.time()*1000)))
+                    dirty=True
+                except Exception as exc:
+                    print('FX30_SKIP',type(exc).__name__)
             if PACER.interval <= .4 and PACER.pause <= time.monotonic():
                 now_ms = int(time.time()*1000)
                 if now_ms >= universe.next:

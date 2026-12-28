@@ -133,6 +133,15 @@ def cvd_hour(blocks,sym,now):
     return round(sum(values),8) if all(v is not None for v in values) else None
 
 
+def oi_hour(blocks,sym,now):
+    # Compare like-for-like snapshots, one hour apart, on the same clock as CVD.
+    last=(now-15000)//STEP*STEP-STEP
+    values={b:data.get(sym,{}).get('oi') for b,ok,data in blocks if ok}
+    old,new=values.get(last-12*STEP),values.get(last)
+    if old and new and min(old,new)>0 and math.isfinite(old+new):
+        return round(100*(new/old-1),5)
+
+
 def report(root,tape,now,connected,failures):
     from entry21 import session
     recent=tape.snap(now,now//STEP*STEP,connected)
@@ -155,10 +164,8 @@ def report(root,tape,now,connected,failures):
                      now=recent[sym].get('spread'),funding=recent[sym].get('funding'))
     for sym in CRYPTO:
         r=recent[sym]
-        old=next((x.get(sym,{}).get('oi') for ts,_,x in reversed(past)
-                  if abs(now-ts-3600000)<=60000),None)
         r['cvd_1h']=cvd_hour(blocks,sym,now)
-        r['oi_1h_pct']=round(100*(r['oi']/old-1),5) if old and r.get('oi') else None
+        r['oi_1h_pct']=oi_hour(blocks,sym,now)
     data=dict(asof=now,connected=connected,interruptions=failures,continuous=sum(f for _,f,_ in past),
               samples=len(past),crypto={s:recent[s] for s in CRYPTO},fx=fx)
     tmp=root/'tape29.tmp'
