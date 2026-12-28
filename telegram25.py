@@ -13,13 +13,14 @@ import requests
 BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📓 Demo','journal'),('🔬 Тести','lab')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
-           (('🧪 V28.1','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
+           (('🧪 Повтор','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
            (('📊 Входи','pairs'),('💡 Ідеї','ideas'),('⏳ Вперед','forward')),
+           (('🎯 M5','m5'),('🌊 Потік','flow'),('💱 Ціна FX','fxcost'),('📉 Ризик','risk29')),
            (('🔎 Причини','reasons'),('📐 Періоди','walk')),
            (('💰 PnL','pnl'),('🔍 Фільтри','gates')),
            (('📐 Моделі','ml'),('💹 Спреди','quotes'),('🤖 API','usage')),
            (('🩺 Стан','panel'),('📅 Календар','calendar')))
-COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','v27','v28','status','ml'}
+COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','v27','v28','v29','status','ml'}
 JOBS = queue.Queue(maxsize=4)
 OWNER = ''
 
@@ -89,6 +90,14 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd=='forward':
+        new=read(root,'research194.json').get('FORWARD29',{}).get('data')
+        if new and new.get('groups'):
+            from forward29 import render
+            return render(new)
+    if cmd in ('v29','m5','flow','fxcost','risk29'):
+        from view29 import render
+        return render(cmd,read(root,'research194.json'),read(root,'replay28.json'),read(root,'tape29.json'))
     if cmd.split()[0] in ('replay','losses','health28','reasons','walk','v28','pairs','ideas','forward'):
         import lab28
         return lab28.report(cmd,read(root,'research194.json'),read(root,'replay28.json'),read(root,'research24.json'))
@@ -162,7 +171,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V28.1  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V29.0  /  Bybit Demo','RAM воркера · '+ram(),
+        'V29 /m5 · /flow · /fxcost · /risk29',
         'V28.1 /pairs · /ideas · /forward',
         'V28 /replay · /losses · /reasons · /walk · /health28',
         'Demo /pnl · симуляції /gates · моделі /ml',

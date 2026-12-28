@@ -135,6 +135,8 @@ def _worker(root, ledger, cfg):
     cutoff = None
     # Give the first scanner batch priority and separate historical page bursts.
     next_history = time.monotonic()+35
+    next29=0
+    closed29={}
     announced = False
     last = None
     retry = {}
@@ -155,6 +157,25 @@ def _worker(root, ledger, cfg):
                     _write(root/'screen24.json',json.dumps(screen(candles,int(time.time()*1000)),allow_nan=False))
                 except Exception as exc:
                     print('SCREEN24_SKIP',type(exc).__name__)
+                # Preserve closed rows across the rotating scan. Never promote a forming bar later.
+                for code in history21.UNIVERSE:
+                    sym=code[:-4]+'/USDT:USDT'
+                    closed=[r for r in candles.get(sym,[]) if r and r[0]<bucket]
+                    if closed and closed[-1][0]==bucket-900000:
+                        closed29[sym]=closed
+                if time.monotonic()>=next29 and bucket==int(time.time()*1000)//900000*900000:
+                    try:
+                        import forward29
+                        catalog=list(universe.symbols) or state.get('CATALOG23',{}).get('data',{}).get('symbols',[])
+                        r29=forward29.update(root,closed29,bucket,catalog)
+                        state['FORWARD29']=dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),data=r29)
+                        for market,g in r29['groups'].items():
+                            print('LIVE29',market,json.dumps(g,separators=(',',':')),flush=True)
+                        next29=time.monotonic()+(140 if not universe.symbols or any(
+                            g['lag'] for g in r29['groups'].values()) else 300)
+                    except Exception as exc:
+                        print('FORWARD29_SKIP',type(exc).__name__,flush=True)
+                        next29=time.monotonic()+90
                 record('PACER22',PACER.snapshot())
                 dirty = True
                 risk = review20.portfolio(positions,cfg['risk_cap'])
@@ -194,6 +215,12 @@ def _worker(root, ledger, cfg):
                         record('GATES27',audit27.trials(root/'strategy_lab_v1.db'))
                     except Exception as exc:
                         print('AUDIT27_SKIP',type(exc).__name__)
+                    try:
+                        import study29
+                        record('RISK29',study29.risk(demo['trades']))
+                        print('COLLECT29',study29.collect(root,state,int(time.time()*1000)),flush=True)
+                    except Exception as exc:
+                        print('RISK29_SKIP',type(exc).__name__)
                     print('CLOSES201',sum(r['closed'] is not None for r in demo['trades']),
                           len(demo['trades']),sum('fee' in r for r in demo['trades']))
                     for market,file in [('CRYPTO','strategy_lab_v1.db'),('FX','fx_paper.db')]:
@@ -285,3 +312,8 @@ def start(root, ledger, config):
     # Warning threshold only. No configuration or credential objects cross this boundary.
     cfg['risk_cap'] = float(config.get('allocated_capital_usd',30000))*.01
     threading.Thread(target=_worker,args=(Path(root),ledger,cfg),daemon=True,name='research194').start()
+    try:
+        import tape29
+        tape29.start(Path(root))
+    except Exception as exc:
+        print('TAPE29_SKIP',type(exc).__name__)
