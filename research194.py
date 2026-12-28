@@ -19,6 +19,7 @@ import audit27
 import review20
 import replay194
 from market_transport import PACER
+import public31
 from minute_lab import public
 
 DAY = 86400000
@@ -135,6 +136,7 @@ def _worker(root, ledger, cfg):
     cutoff = None
     # Give the first scanner batch priority and separate historical page bursts.
     next_history = time.monotonic()+35
+    context_due = None
     next29=0
     closed29={}
     announced = False
@@ -177,18 +179,31 @@ def _worker(root, ledger, cfg):
                         print('FORWARD29_SKIP',type(exc).__name__,flush=True)
                         next29=time.monotonic()+90
                 record('PACER22',PACER.snapshot())
+                record('PACE31',public31.snapshot())
+                try:
+                    import range31
+                    current_ms = int(time.time()*1000)
+                    if current_ms//900000*900000 == bucket:
+                        record('BOX31',range31.tick(root,candles,bucket,current_ms))
+                except Exception as exc:
+                    print('BOX31_SKIP',type(exc).__name__,flush=True)
                 dirty = True
                 risk = review20.portfolio(positions,cfg['risk_cap'])
                 record('PORTFOLIO20',risk)
                 if bucket != last and bucket == int(time.time()*1000)//900000*900000:
                     last = bucket
                     record('CORR194',context194.correlations(candles,positions))
-                    if PACER.interval <= .25 and PACER.pause <= time.monotonic():
-                        record('CONTEXT194',context194.snapshot('BTCUSDT'))
-                    else:
-                        record('CONTEXT194',dict(status='COOLDOWN'))
+                    context_due = bucket
+                    record('CONTEXT194',dict(status='COOLDOWN'))
             except Empty:
                 pass
+            # Keep the optional context job for this interval until the rush passes.
+            stamp = int(time.time()*1000)
+            if (context_due == stamp//900000*900000 and not public31.defer(stamp)
+                    and PACER.interval <= .25 and PACER.pause <= time.monotonic()):
+                context_due = None
+                record('CONTEXT194',context194.snapshot('BTCUSDT'))
+                dirty = True
             day = int(time.time()*1000)//DAY*DAY
             if horizon != day:
                 horizon = day
@@ -204,7 +219,7 @@ def _worker(root, ledger, cfg):
                 reviewed = time.monotonic()+120
                 try:
                     demo = review20.report(root,ledger,cache,
-                              PACER.interval<=.25 and PACER.pause<=time.monotonic())
+                              PACER.interval<=.25 and PACER.pause<=time.monotonic() and not public31.defer(int(time.time()*1000)))
                     state['DEMO20'] = dict(utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),data=demo)
                     record('DRIFT20',demo['drift'])
                     try:
@@ -215,6 +230,12 @@ def _worker(root, ledger, cfg):
                         record('GATES27',audit27.trials(root/'strategy_lab_v1.db'))
                     except Exception as exc:
                         print('AUDIT27_SKIP',type(exc).__name__)
+                    try:
+                        import audit31
+                        record('RISK31',audit31.risk(demo['trades']))
+                        record('DEMO31',audit31.breakdown(demo['trades']))
+                    except Exception as exc:
+                        print('AUDIT31_SKIP',type(exc).__name__,flush=True)
                     try:
                         import study29
                         record('RISK29',study29.risk(demo['trades']))
@@ -258,7 +279,7 @@ def _worker(root, ledger, cfg):
                     dirty=True
                 except Exception as exc:
                     print('FX30_SKIP',type(exc).__name__)
-            if PACER.interval <= .4 and PACER.pause <= time.monotonic():
+            if PACER.interval <= .4 and PACER.pause <= time.monotonic() and not public31.defer(int(time.time()*1000)):
                 now_ms = int(time.time()*1000)
                 if now_ms >= universe.next:
                     try:
@@ -268,7 +289,7 @@ def _worker(root, ledger, cfg):
                         print('UNIVERSE23_SKIP',type(exc).__name__)
             for symbol in history21.UNIVERSE:
                 now=time.monotonic()
-                if now<next_history or PACER.interval>.4 or PACER.pause>now:
+                if now<next_history or PACER.interval>.4 or PACER.pause>now or public31.defer(int(time.time()*1000)):
                     break
                 if symbol in done or retry.get(symbol,0)>now:
                     continue
@@ -299,6 +320,11 @@ def _worker(root, ledger, cfg):
                         record('LAB23_'+symbol,discovery23.replay(rows))
                     except Exception as exc:
                         print('DISCOVERY23_SKIP',symbol,type(exc).__name__)
+                    try:
+                        import range31
+                        record('BOXH31_'+symbol,range31.archive(rows))
+                    except Exception as exc:
+                        print('BOXH31_SKIP',symbol,type(exc).__name__,flush=True)
                     done.add(symbol)
                     dirty=True
                 except Exception as exc:

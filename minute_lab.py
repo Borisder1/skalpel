@@ -16,6 +16,7 @@ import walk193
 import execution_quality193
 import shadow193
 from market_transport import PACER
+import public31
 from strategy_lab import COST, TRIGGERS, summarize
 
 MIN = 60000
@@ -290,7 +291,7 @@ DAY=86400000
 
 def daily(db,ledger,end):
     start=end-DAY
-    lines=['SKALPEL V30.0 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
+    lines=['SKALPEL V31.0 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
     counts=db.execute('SELECT sum(selected),sum(checked),sum(limits),sum(requests) FROM health19 WHERE bucket>=? AND bucket<?',
                       (start,end)).fetchone()
     if counts[0]:
@@ -366,7 +367,7 @@ def daily(db,ledger,end):
                     for key,v in shadow193.summary(secondary).items():
                         lines.append(f"{key} · накопичено {v['n']} · очікують {v['pending']} · середнє {v['mean'] if v['n'] else '—'}R")
     except (sqlite3.Error,ValueError,TypeError,KeyError):
-        lines.append('V30.0 · немає даних')
+        lines.append('V31.0 · немає даних')
     return '\n'.join(lines)
 
 
@@ -376,6 +377,11 @@ def start_worker(lab,token,chat,fx):
         while True:
             try:
                 now=int(time.time()*1000)
+                shift=public31.defer(now)
+                if shift:
+                    # Only this background M1 thread waits. No retry budget is consumed.
+                    time.sleep(shift)
+                    continue
                 end=now//DAY*DAY
                 with closing(sqlite3.connect(lab.path,timeout=.3)) as db:
                     schema(db)
