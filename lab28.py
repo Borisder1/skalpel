@@ -11,6 +11,7 @@ import time
 import zlib
 
 import replay28 as sim
+import study29
 
 BOOK=deque(maxlen=50)
 MIN=60000
@@ -107,6 +108,11 @@ def load(file,fx,cfg,cache,now,allow):
             regime=f.get('regime') if f.get('asof')==start-15*MIN else None
             cache[key]=dict(start=start,side=side,rs=ctx.get('rs281'),causes=sim.causes(ctx,gate),regime=regime,
                             arms=first,short=first,tail=any(x['open'] for x in first.values()))
+            if not fx:
+                try:
+                    cache[key]['observation']=study29.observation(ctx,start,side,symbol,stop,rows,first)
+                except (TypeError,KeyError,ValueError,AttributeError,ArithmeticError):
+                    cache[key]['observation']=None
             if cache[key]['tail']:
                 pending.append(key)
         except (ValueError,KeyError,TypeError,IndexError,ArithmeticError,zlib.error):
@@ -178,6 +184,13 @@ def worker(root,cfg):
                     if used:
                         due=time.monotonic()+300
                     report[label]=r
+                    if label=='crypto' and r['loaded']==r['rows']:
+                        try:
+                            result=study29.run(root,list(caches[label].values()),int(time.time()*1000))
+                            report['model29']=result
+                            print('MODEL29',json.dumps(result,allow_nan=False),flush=True)
+                        except Exception as exc:
+                            print('MODEL29_SKIP',type(exc).__name__,flush=True)
                 except Exception as exc:
                     print('REPLAY28_SKIP',label,type(exc).__name__)
             tmp=root/'replay28.tmp'

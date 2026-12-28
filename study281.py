@@ -116,10 +116,10 @@ def evaluate(rows,fx,start,trade,summary,active):
                 fresh=end-cut,parts=parts)
 
 
-def pool(studies):
+def pool(studies,parts=('first','middle','recent','forward')):
     """Trade-count weighting. Instruments may share market shocks."""
     result={}
-    for part in ('first','middle','recent','forward'):
+    for part in parts:
         result[part]={}
         for name in RULES:
             items=[s['parts'][part][name] for s in studies if s['parts'][part][name]['n']]
