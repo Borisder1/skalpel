@@ -1,4 +1,5 @@
 import math
+import public31
 from market_transport import PACER, CACHE, load, Counter
 import time
 import concurrent.futures
@@ -31,18 +32,20 @@ def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80, errors=Non
     params = {"category": "linear", "symbol": market_id, "interval": interval, "limit": max(5, min(int(limit), 500))}
     # Position management uses its own immediate path, never waits in scanner queue.
     for attempt in (range(2) if deadline is None else (attempt,)):
-        if deadline is not None and not PACER.acquire(deadline):
+        if deadline is not None and not PACER.acquire(deadline, scanner=True):
             errors[symbol, timeframe, attempt] = 'DEFERRED'
             return symbol, timeframe, None
+        status = -1
+        stamp = int(time.time()*1000)
+        start = time.monotonic()
         try:
-            start = time.monotonic()
-            try:
-                r = _SESSION.get(url, params=params, timeout=6)
-            finally:
-                if timings is not None:
-                    timings.append(round((time.monotonic()-start)*1000))
+            r = _SESSION.get(url, params=params, timeout=6)
+            if r.status_code != 200:
+                status = r.status_code
             if r.status_code == 200:
                 data = r.json()
+                if str(data.get('retCode')) == '10006':
+                    status = 10006
                 if data.get("retCode") == 0:
                     if data.get("result", {}).get("symbol", market_id) != market_id:
                         raise ValueError("unexpected kline symbol")
@@ -52,12 +55,16 @@ def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80, errors=Non
                             [int(row[0]), float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])]
                             for row in reversed(raw_list)
                         ]
+                        status = 0
                         return symbol, timeframe, ohlcv
             reason = f"HTTP_{r.status_code}" if r.status_code != 200 else f"BYBIT_{data.get('retCode')}_EMPTY"
-            if r.status_code in (403,429) or (r.status_code == 200 and data.get('retCode') == 10006):
+            if status in (403, 429, 10006):
                 PACER.backoff(r, attempt)
         except Exception as exc:
             reason = type(exc).__name__
+        finally:
+            if timings is not None:
+                timings.append((stamp, interval, attempt, round((time.monotonic()-start)*1000), status))
         if errors is not None:
             errors[(symbol, timeframe, attempt)] = reason
         if deadline is not None or reason in ('HTTP_403','HTTP_429','BYBIT_10006_EMPTY'):
@@ -170,6 +177,11 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
     timings = []
     fetch = partial(_fetch_kline_direct, timings=timings)
     budget = len(symbols) * len(timeframes_and_limits) * PACER.interval + 8
+    # Leave space for the existing backoff and single retry after a cold rollover.
+    # No deadline changes on the urgent path or across the next M15 close.
+    stamp = int(time.time()*1000)
+    if public31.phase(stamp) == 'M15' and stamp % public31.M15 < 35000:
+        budget = max(budget, 60)
     deadline = time.monotonic() + min(65, max(40, budget))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         tasks = {pool.submit(load, sym, tf, min(int(limit), 500), fetch,
@@ -188,12 +200,16 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
                 errors[sym, tf, -1] = type(exc).__name__
     if not errors:
         PACER.recover()
+    try:
+        public31.record(timings, errors, counts['ws15'])
+    except Exception as exc:
+        print('HTTP31_SKIP', type(exc).__name__)
     if stats is not None:
         stats.update(counts)
         stats.setdefault("ws15",0)
         stats.update(cache_keys=len(CACHE.rows), interval_ms=round(PACER.interval*1000),
                      task_p95_ms=sorted(latency)[math.ceil(.95*len(latency))-1] if latency else 0,
-                     http_p95_ms=sorted(timings)[math.ceil(.95*len(timings))-1] if timings else 0,
+                     http_p95_ms=sorted(t[3] for t in timings)[math.ceil(.95*len(timings))-1] if timings else 0,
                      requests=len(timings))
     return results
 

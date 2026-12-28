@@ -214,7 +214,7 @@ def risk(trades):
 
 def collect(root,state,now):
     """Last aggregate reading per quarter hour. Never persist raw account payloads here."""
-    keys=('PNL27','EXITS27','DRIFT28','RISK29','QUALITY194','PACER22','SHORT22','FORWARD29','FX22','GUARD30','FX30')
+    keys=('PNL27','EXITS27','DRIFT28','RISK29','QUALITY194','PACER22','SHORT22','FORWARD29','FX22','GUARD30','FX30','DEMO31','RISK31','BOX31','PACE31')
     selected={k:state[k] for k in keys if k in state}
     bucket=now//STEP*STEP
     with closing(sqlite3.connect(root/'study29.db',timeout=.25)) as db,db:

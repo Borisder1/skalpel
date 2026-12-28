@@ -15,6 +15,8 @@ BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
            (('🧪 Повтор','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
            (('📊 Входи','pairs'),('💡 Ідеї','ideas'),('⏳ Вперед','forward')),
+           (('🔬 V31','v31'),('↔️ Боковик','range31'),('📊 Сторони','sides31')),
+           (('⚖️ Ризик','risk31'),('🛰 API','api31')),
            (('🛡 V30','v30'),('📏 Стопи','stops'),('⚖️ FX пари','fxcompare')),
            (('🧭 Режими','regimes'),('📊 Потік M5','flowtest')),
            (('🎯 M5','m5'),('🌊 Потік','flow'),('💱 Ціна FX','fxcost'),('📉 Ризик','risk29')),
@@ -92,6 +94,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd in ('v31','range31','sides31','risk31','api31'):
+        from view31 import show
+        return show(cmd,read(root,'research194.json'),read(root,'replay28.json'))
     if cmd in ('v30','stops','fxcompare','regimes','flowtest'):
         from view30 import show
         return show(cmd,read(root,'research194.json'),read(root,'replay28.json'))
@@ -176,7 +181,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V30.0  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V31.0  /  Bybit Demo','RAM воркера · '+ram(),
+        'V31 /v31 · /range31 · /sides31 · /risk31 · /api31',
         'V30 /v30 · /stops · /regimes · /fxcompare · /flowtest',
         'V29 /m5 · /flow · /fxcost · /risk29',
         'V28.1 /pairs · /ideas · /forward',
@@ -257,7 +263,7 @@ def post(token,method,payload,photo=None):
 
 def send(token,text,photo=None):
     keys = {'inline_keyboard':[[dict(text=k,callback_data='v25:'+v) for k,v in row] for row in BUTTONS]}
-    payload = dict(chat_id=OWNER,protect_content=True,reply_markup=json.dumps(keys))
+    payload = dict(chat_id=OWNER,protect_content=True,reply_markup=json.dumps(keys,ensure_ascii=False,separators=(',',':')))
     if photo:
         post(token,'sendPhoto',dict(payload,caption=text),photo)
     else:

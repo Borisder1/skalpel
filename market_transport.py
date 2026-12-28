@@ -6,6 +6,7 @@ import threading
 import time
 import requests
 from kline30 import feed
+import public31
 
 from strategy_diagnostics import M15, H4, quality
 
@@ -25,7 +26,7 @@ class Pacer:
             return dict(interval_ms=round(self.interval*1000), limits=self.limits,
                         pressure=self.pressure, pause_s=round(max(0.,self.pause-time.monotonic()),2))
 
-    def acquire(self, deadline):
+    def acquire(self, deadline, *, scanner=False):
         while True:
             with self.lock:
                 now = time.monotonic()
@@ -33,7 +34,10 @@ class Pacer:
                 if target >= deadline:
                     return False
                 if target == now:
-                    self.next = now + self.interval
+                    gap = self.interval
+                    if scanner:
+                        gap = max(gap, public31.floor(int(time.time()*1000)))
+                    self.next = now + gap
                     return True
             time.sleep(target-now)
 

@@ -40,6 +40,7 @@ def path(rows,side,distance,target,rates,fee,spread):
     # Planned round trip at the entry price. Never use eventual exit costs to select a trade.
     friction=(2*entry*fee+spread)/distance
     return dict(r=(gross-cost)/budget,double=(gross-2*cost)/budget,amb=ambiguous,
+                price=sign*(end-entry)/budget,charges=cost/budget,carry=carry/budget,
                 friction=friction,keep=friction<=MAX_FRICTION)
 
 
