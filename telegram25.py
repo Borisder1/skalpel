@@ -181,7 +181,7 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V31.0  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V31.1  /  Bybit Demo','RAM воркера · '+ram(),
         'V31 /v31 · /range31 · /sides31 · /risk31 · /api31',
         'V30 /v30 · /stops · /regimes · /fxcompare · /flowtest',
         'V29 /m5 · /flow · /fxcost · /risk29',

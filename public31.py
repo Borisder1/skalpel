@@ -7,6 +7,55 @@ _LOCK = Lock()
 _RECENT = deque(maxlen=100)
 M5 = 300_000
 M15 = 3 * M5
+H4 = 16 * M15
+H4_SETTLE = 30_000
+H4_WINDOW = 180_000
+
+
+def scan_wait(ms, normal):
+    """Keep the M15 guard. At a shared close wait until H4 + 30s."""
+    target = ms + round(normal * 1000)
+    return normal + max(0, H4_SETTLE - target % H4) / 1000
+
+
+def dispatch_budget(ms, nominal):
+    """Allow a cold 52 x 2 batch at 500 ms per request plus 8 s of headroom."""
+    if ms % M15 < 35000 or ms % H4 < H4_WINDOW:
+        nominal = max(nominal, 60)
+    return min(65, max(40, nominal))
+
+
+class Recovery:
+    """Keep the first missing timestamp per pair within a single scanner M15."""
+    def __init__(self):
+        self.bucket = None
+        self.pending = {}
+
+    def order(self, symbols, ms):
+        bucket = ms // M15
+        if self.bucket != bucket:
+            self.pending.clear()
+            self.bucket = bucket
+        # Stable priority for HTTP submission only. Never change radar membership
+        # or the order in which the caller evaluates trading rules.
+        return sorted(symbols, key=lambda s: (s != 'BTC/USDT:USDT', self.pending.get(s, float('inf'))))
+
+    def observe(self, ms, outcomes, fresh):
+        if self.bucket != ms // M15:
+            self.pending.clear()
+            return dict(recheck=0, recovered=0, pending_data=0)
+        revisited = self.pending.keys() & outcomes.keys()
+        recovered = revisited & fresh
+        for sym in recovered:
+            del self.pending[sym]
+        for sym, code in outcomes.items():
+            if code in ('15m_MISSING', '4h_MISSING'):
+                # Without age, two early subsets can alternate indefinitely.
+                self.pending.setdefault(sym, ms)
+        while len(self.pending) > 320:
+            self.pending.pop(next(iter(self.pending)))
+        return dict(recheck=len(revisited), recovered=len(recovered),
+                    pending_data=len(self.pending))
 
 
 def phase(ms):
@@ -19,11 +68,16 @@ def phase(ms):
 
 
 def floor(ms):
+    if ms % H4 < H4_WINDOW:
+        return .50
     return {'M15': .38, 'M5': .30, 'other': .20}[phase(ms)]
 
 
 def defer(ms):
     """Seconds to the next quiet slot for background-only work."""
+    h4_offset = (ms + 5000) % H4 - 5000
+    if h4_offset < H4_WINDOW:
+        return (H4_WINDOW - h4_offset) / 1000
     period = phase(ms)
     if period == 'other':
         return 0.
@@ -38,6 +92,10 @@ def record(rows, errors, hits):
     for stamp, _, attempt, _, status in ordered:
         band = phase(stamp)
         fields[band] += 1
+        # H4 is an overlapping subset. Keep phase totals comparable to V31.
+        if stamp % H4 < H4_WINDOW:
+            fields['h4_window'] += 1
+            fields['h4_limited'] += int(status in (429, 10006))
         fields['retries'] += int(attempt > 0)
         if status in (429, 10006):
             fields[band + '_limited'] += 1
