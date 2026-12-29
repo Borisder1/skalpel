@@ -518,7 +518,7 @@ def send_main_menu(token, chat_id, message_id=None):
         pnl_sign = "+" if total_pnl >= 0 else ""
         pnl_emoji = "📈" if total_pnl >= 0 else "📉"
         header = (
-            f"🤖 *SKALPEL V31.0*\n"
+            f"🤖 *SKALPEL V32.0*\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
             f"{pnl_emoji} PnL: *{pnl_sign}{total_pnl:.2f} USDT*\n"
             f"📊 Угод: *{total}* | WR: *{wr:.1f}%*\n"
@@ -529,14 +529,14 @@ def send_main_menu(token, chat_id, message_id=None):
         )
     except Exception:
         header = (
-            f"🤖 *SKALPEL V31.0*\n"
+            f"🤖 *SKALPEL V32.0*\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
             f"Оберіть дію:"
         )
     
     keyboard = {
         "inline_keyboard": [
-            [{"text": "📡 SKALPEL V31.0", "callback_data": "v25:panel"}],
+            [{"text": "📡 SKALPEL V32.0", "callback_data": "v25:panel"}],
             [
                 {"text": "📊 Статистика та PnL", "callback_data": "menu_main_stats"},
                 {"text": "🟢 Активні Угоди", "callback_data": "menu_main_trades"}

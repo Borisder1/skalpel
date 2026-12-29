@@ -72,6 +72,8 @@ def get_news_sentiment(symbol: str) -> dict:
     if not CRYPTOPANIC_API_KEY:
         if macro_win["in_danger_zone"]:
             ev = macro_win["next_event"]
+            if not ev or macro_win.get("unknown"):
+                return {"score": 0.35, "status": "CAUTIOUS", "reason": "Calendar unavailable"}
             return {
                 "score": 0.35,
                 "status": "CAUTIOUS",

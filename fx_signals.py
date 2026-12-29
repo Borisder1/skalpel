@@ -134,6 +134,19 @@ _ff_retry = 0
 _finn_retry = 0
 
 
+def cached_events():
+    """Non-blocking research snapshot. A busy or expired calendar is unknown."""
+    if not _calendar_lock.acquire(blocking=False):
+        return ()
+    try:
+        expiry, events = _cache
+        if time.monotonic() >= expiry or not events:
+            return ()
+        return tuple(dict(item) for item in events)
+    finally:
+        _calendar_lock.release()
+
+
 def snapshot(file=None):
     global _cache,_calendar_file,_source,_ff_retry,_finn_retry
     with _calendar_lock:

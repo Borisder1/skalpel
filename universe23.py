@@ -156,7 +156,13 @@ class Universe:
                 return
             if self.observed.get(symbol)!=end:
                 try:
-                    record('FX23_'+symbol,observation(symbol,rows,end,fetch))
+                    snapshot = observation(symbol,rows,end,fetch)
+                    record('FX23_'+symbol,snapshot)
+                    try:
+                        import forecast32
+                        forecast32.offer(symbol,end,rows,True,snapshot['spread_bps'])
+                    except Exception as exc:
+                        print('UNIVERSE32_SKIP',type(exc).__name__)
                     self.observed[symbol] = end
                 except Exception as exc:
                     record('FX23_'+symbol,dict(asof=end,bars=len(rows),error=type(exc).__name__))

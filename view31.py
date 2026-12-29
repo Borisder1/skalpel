@@ -23,7 +23,8 @@ def show(cmd, state, replay):
             lines.append(f"{label} · {s.get(k+'_limited',0)}/{s.get(k,0)}")
         lines += [f"Повторів {s.get('retries',0)} · відкладено {s.get('deferred',0)} · HTTP 403 {s.get('forbidden',0)}",
                   f"З потоку M15 · {s.get('ws15',0)}",
-                  'Вікна M15 від −5 до +35 с, M5 від −5 до +20 с.']
+                  'Вікна M15 від −5 до +35 с, M5 від −5 до +20 с.',
+                  f"З них у перші 180 с H4 · {s.get('h4_limited',0)}/{s.get('h4_window',0)}"]
     elif cmd=='range31':
         f = get('BOX31')
         lines += ['Відскок до середини діапазону · M15',stamp('BOX31'),

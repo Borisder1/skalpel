@@ -1,4 +1,5 @@
 import os
+import public31
 from market_transport import Alert, Reference, eligible, next_scan_delay, boundary_delay, PACER
 from strategy_diagnostics import Preview, CandleClock, Funnel, policy, quality, required_volume, M15, H4
 import time
@@ -1581,6 +1582,16 @@ def run_bot():
 
     print("FX_MODE", "DEMO_GUARDED" if fx_demo.enabled(protection,startup_config) else "PAPER",
           "max_positions=1 risk_cap=10")
+    try:
+        import demo32
+        demo32.start(_data_dir, lab.ledger, protection, startup_config)
+    except Exception as exc:
+        print("DEMO32_DISABLED", type(exc).__name__)
+    try:
+        import forecast32
+        forecast32.start(_data_dir)
+    except Exception as exc:
+        print("FORECAST32_DISABLED", type(exc).__name__)
     minute_lab.start_worker(lab, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, lambda: forex_lab.run(_data_dir,submit_fx))
     try:
         import research194
@@ -1603,13 +1614,14 @@ def run_bot():
     clock = CandleClock()
     preview = Preview()
     api_alert = Alert()
+    recovery = public31.Recovery()
     reference = Reference()
     day_marker = None
 
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V31.0 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V32.0 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -1963,13 +1975,16 @@ def run_bot():
             transport = {}
             batch_start_ms = int(time.time()*1000)
             align = boundary_delay(batch_start_ms, len(cycle_symbols), PACER.interval)
+            align = public31.scan_wait(batch_start_ms, align)
             if align:
                 print("M15_ALIGN", round(align,3))
                 time.sleep(align)
                 # Restart at the top so all account, calendar and risk checks run again.
                 continue
-            parallel_data = get_market_data_parallel(cycle_symbols, [(TIMEFRAME, 500), ("4h", 110)],
+            dispatch = recovery.order(cycle_symbols, batch_start_ms)
+            parallel_data = get_market_data_parallel(dispatch, [(TIMEFRAME, 500), ("4h", 110)],
                                                      exchange=exchange, errors=api_errors, stats=transport)
+            fresh_pairs = set()
             now_ms = int(time.time()*1000)
             bucket = now_ms // M15 * M15
             seeds = {}
@@ -2013,6 +2028,7 @@ def run_bot():
                 if issue:
                     continue
                 funnel.stages["fresh"] += 1
+                fresh_pairs.add(symbol)
                 if not btc_ok:
                     funnel.outcome[symbol] = "BTC_DATA"
                     continue
@@ -2821,9 +2837,10 @@ def run_bot():
             except Exception as exc:
                 print("RESEARCH194_ERROR", type(exc).__name__)
         if api_alert.due(not healthy or cycle_rate_limits > 0):
-            send_telegram_message(f"⚠️ SKALPEL V31.0 · 3 проблемні цикли поспіль. "
+            send_telegram_message(f"⚠️ SKALPEL V32.0 · 3 проблемні цикли поспіль. "
                                   f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
                                   f"ліміти {cycle_rate_limits}, режим {regime_name}")
+        transport.update(recovery.observe(now_ms, funnel.outcome, fresh_pairs))
         print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,
                                           evaluated=cycle_scanned, healthy=healthy)))
         if healthy:
