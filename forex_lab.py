@@ -119,6 +119,12 @@ def scan(db,sym,now,info,rows,frames,submit,calendar_file):
         fx27.observe(sym,finished/1000,(float(quote['ask1Price'])+float(quote['bid1Price']))/2,
                      diagnostics.get('spread_pips',-1))
     print('FX_SCAN',sym,reason,json.dumps(diagnostics))
+    try:
+        import forecast32
+        bid,ask = float(quote['bid1Price']),float(quote['ask1Price'])
+        forecast32.offer(sym,bucket,rows[:-1],True,20000*(ask-bid)/(ask+bid))
+    except Exception as exc:
+        print('FX32_SKIP',type(exc).__name__)
     if samples and submit:
         try:
             if len({c['side'] for c in samples})>1:
@@ -215,7 +221,7 @@ def cycle(db,now,submit=None,cache=None,calendar_file=None):
 def run(directory,submit=None):
     calendar_file=restore_calendar(directory)
     if submit:
-        print("V31.1 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
+        print("V32.0 CALENDAR_BACKUP", "FINNHUB_CONFIGURED" if os.getenv("FINNHUB_API_KEY") else "BLS_ONLY")
         print("FX_CALENDAR", {symbol:calendar_gate(symbol,calendar_file) for symbol in FX})
     cache={}
     startup=True

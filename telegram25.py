@@ -15,6 +15,8 @@ BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
            (('🧪 Повтор','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
            (('📊 Входи','pairs'),('💡 Ідеї','ideas'),('⏳ Вперед','forward')),
+           (('🔬 V32','v32'),('🔍 Звірка','audit32'),('🧭 Прогноз','forecast')),
+           (('📐 Точність','edge32'),('📚 Історія','history32')),
            (('🔬 V31','v31'),('↔️ Боковик','range31'),('📊 Сторони','sides31')),
            (('⚖️ Ризик','risk31'),('🛰 API','api31')),
            (('🛡 V30','v30'),('📏 Стопи','stops'),('⚖️ FX пари','fxcompare')),
@@ -94,6 +96,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd in ('v32','forecast','history32','edge32','audit32'):
+        import view32
+        return view32.report(cmd,read(root,'forecast32.json'),read(root,'demo32.json'))
     if cmd in ('v31','range31','sides31','risk31','api31'):
         from view31 import show
         return show(cmd,read(root,'research194.json'),read(root,'replay28.json'))
@@ -181,7 +186,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V31.1  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V32.0  /  Bybit Demo','RAM воркера · '+ram(),
+        'V32 /v32 · /forecast · /audit32 · /edge32 · /history32',
         'V31 /v31 · /range31 · /sides31 · /risk31 · /api31',
         'V30 /v30 · /stops · /regimes · /fxcompare · /flowtest',
         'V29 /m5 · /flow · /fxcost · /risk29',
@@ -248,6 +254,11 @@ def chart(root,cmd):
     caption = (f'{symbol} · {tf} · закриття {end:%d.%m %H:%M} UTC\n'
                f"Діапазон попередніх 24 свічок {f['low']:.8g} – {f['high']:.8g}\n"
                f"Дослідження · {sides(f)} · без ордера")
+    try:
+        from view32 import caption as note32
+        caption += note32(read(root,'forecast32.json'),symbol,int(time.time()*1000))
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        pass
     return caption,png(rows,symbol,tf,f)
 
 

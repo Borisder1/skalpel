@@ -165,6 +165,11 @@ def _worker(root, ledger, cfg):
                     closed=[r for r in candles.get(sym,[]) if r and r[0]<bucket]
                     if closed and closed[-1][0]==bucket-900000:
                         closed29[sym]=closed
+                        try:
+                            import forecast32
+                            forecast32.offer(code, bucket, closed)
+                        except Exception as exc:
+                            print('CRYPTO32_SKIP', type(exc).__name__)
                 if time.monotonic()>=next29 and bucket==int(time.time()*1000)//900000*900000:
                     try:
                         import forward29
