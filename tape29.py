@@ -182,6 +182,7 @@ def worker(root):
     while True:
         sock=None
         tape=Tape(int(time.time()*1000))
+        ticker33 = None
         try:
             sock=websocket.create_connection(URL,timeout=8,redirect_limit=0)
             sock.settimeout(1)
@@ -201,12 +202,27 @@ def worker(root):
                     if not raw or len(raw)>2000000:
                         raise ValueError('message')
                     msg=json.loads(raw)
-                    last=time.monotonic()
+                    if msg.get('req_id') == 'xrp33':
+                        print('TICKER33', 'OK' if msg.get('success') else 'UNAVAILABLE', flush=True)
+                        continue
+                    if msg.get('topic') == 'tickers.XRPUSDT':
+                        if ticker33:
+                            ticker33.event(msg, int(time.time()*1000))
+                    else:
+                        last=time.monotonic()
                     if msg.get('success') is False:
                         raise ValueError('subscription')
                     if msg.get('op')=='subscribe' and msg.get('success'):
                         ready=True
                         tape.started=int(time.time()*1000)
+                        if ticker33 is None:
+                            try:
+                                from xrp33 import Ticker
+                                ticker33 = Ticker()
+                                sock.send(json.dumps(dict(req_id='xrp33',op='subscribe',
+                                                          args=['tickers.XRPUSDT'])))
+                            except Exception as exc:
+                                print('TICKER33_SKIP', type(exc).__name__, flush=True)
                     tape.event(msg,int(time.time()*1000))
                 except websocket.WebSocketTimeoutException:
                     pass

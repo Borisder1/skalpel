@@ -174,6 +174,14 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
             feed.request(symbols)
         except Exception as exc:
             print('KLINE30_SKIP',type(exc).__name__)
+    shadow33 = None
+    if '15m' in results:
+        try:
+            import close33
+            from kline30 import feed
+            shadow33 = close33.prepare(feed, symbols, int(time.time()*1000))
+        except Exception as exc:
+            print('CLOSE33_SKIP',type(exc).__name__)
     timings = []
     fetch = partial(_fetch_kline_direct, timings=timings)
     budget = len(symbols) * len(timeframes_and_limits) * PACER.interval + 8
@@ -202,6 +210,11 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
         public31.record(timings, errors, counts['ws15'])
     except Exception as exc:
         print('HTTP31_SKIP', type(exc).__name__)
+    if shadow33:
+        try:
+            close33.finish(shadow33, results['15m'])
+        except Exception as exc:
+            print('CLOSE33_SKIP',type(exc).__name__)
     if stats is not None:
         stats.update(counts)
         stats.setdefault("ws15",0)
