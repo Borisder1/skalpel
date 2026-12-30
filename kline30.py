@@ -20,6 +20,7 @@ class Feed:
         self.lock=threading.Lock()
         self.wanted=OrderedDict()
         self.live={}
+        self.closed33={}
         self.anchor={}
         self.thread=None
         self.retry=0
@@ -34,6 +35,7 @@ class Feed:
             while len(self.wanted)>160:
                 old,_=self.wanted.popitem(last=False)
                 self.live.pop(old,None)
+                self.closed33.pop(old,None)
                 self.anchor.pop(old,None)
             if self.wanted and (not self.thread or not self.thread.is_alive()):
                 self.thread=threading.Thread(target=self.worker,name='kline30',daemon=True)
@@ -49,6 +51,14 @@ class Feed:
                 return
         try:
             v,=msg['data']
+            if v['confirm'] is True:
+                from close33 import confirmed
+                event = confirmed(msg, now)
+                if event:
+                    with self.lock:
+                        if sym in self.wanted:
+                            self.closed33[sym] = event
+                return
             start,end,trade,stamp=map(int,(v['start'],v['end'],v['timestamp'],msg['ts']))
             o,h,l,c,vol=(float(v[k]) for k in ('open','high','low','close','volume'))
             if (str(v['interval'])!='15' or v['confirm'] is not False
@@ -132,6 +142,7 @@ class Feed:
             finally:
                 with self.lock:
                     self.live.clear()
+                    self.closed33.clear()
                 if sock:
                     try:
                         sock.close()

@@ -95,6 +95,7 @@ def settle(db, symbol, rows, now):
 
 def report(db, now):
     groups = defaultdict(list)
+    instruments = defaultdict(list)
     counts, latest = Counter(), {}
     # Use one UTC hourly cohort for scoring. Other quarter-hour offsets are previews.
     for symbol,fx,t,seen,raw,state,move in db.execute(
@@ -114,9 +115,16 @@ def report(db, now):
             continue
         item = model.sample(a,move,a['cost'],t,a['gate'])
         market = 'fx' if fx else 'crypto'
+        instruments[symbol, bool(fx)].append(item)
         groups[market].append(item)
         groups[market+'/'+a['gate']].append(item)
-    return dict(asof=now, latest=latest, counts=dict(counts),
+    paired = {}
+    try:
+        from paired33 import breakdown
+        paired = breakdown(instruments)
+    except Exception as exc:
+        print('PAIRED33_SKIP',type(exc).__name__,flush=True)
+    return dict(asof=now, latest=latest, counts=dict(counts), paired33=paired,
                 scores={k:model.summarize(v) for k,v in groups.items()})
 
 
@@ -142,6 +150,17 @@ def publish(root, data):
     primary = {k:v for k,v in data['scores'].items() if '/' not in k}
     print('SCORES32', json.dumps(dict(counts=data['counts'],groups=primary),
                                 separators=(',', ':'), allow_nan=False), flush=True)
+
+
+def publish33(state):
+    x = state.get('xrp33',{})
+    pairs = state.get('paired33',{})
+    print('PAIRED33', json.dumps(dict(
+        pairs={s:[r['n'],r['full']['calls'],r['changed'],r['full']['net'],
+                  r['plain']['net'],r['prior']['net'],r['fib_gain']] for s,r in pairs.items()},
+        start=x.get('start'), calls=x.get('predictions'), quotes=x.get('snapshots'),
+        scored=[w['paired']['n'] for w in x.get('windows',[])]),
+        separators=(',',':'), allow_nan=False),flush=True)
 
 
 def clock():
@@ -191,6 +210,14 @@ def worker(root):
     with closing(sqlite3.connect(root/'forecast32.db',timeout=.4)) as db:
         with db:
             schema(db)
+        trial = None
+        try:
+            import xrp33
+            with db:
+                xrp33.schema(db)
+            trial = xrp33
+        except Exception as exc:
+            print('TRIAL33_DISABLED',type(exc).__name__,flush=True)
         while True:
             try:
                 try:
@@ -202,7 +229,17 @@ def worker(root):
                         handle(db, root, packet, models, retry)
                     except Exception as exc:
                         print('FORECAST32_SKIP',packet[0],type(exc).__name__,flush=True)
+                    if trial and packet[0] == trial.SYMBOL:
+                        try:
+                            trial.observe(db,packet,models.get(trial.SYMBOL))
+                        except Exception as exc:
+                            print('TRIAL33_SKIP',type(exc).__name__,flush=True)
                 now = clock()
+                if trial and (not due or not trial.QUOTES.empty()):
+                    try:
+                        trial.drain(db, now)
+                    except Exception as exc:
+                        print('QUOTE33_SKIP',type(exc).__name__,flush=True)
                 if now >= due:
                     due = now+60000
                     with db:
@@ -210,9 +247,17 @@ def worker(root):
                         db.execute("UPDATE forecasts SET state='missing' WHERE state='pending' AND t<=?",
                                    (now-EXPIRE-5*STEP,))
                     state = report(db,now)
+                    try:
+                        import close33
+                        state['close33'] = close33.snapshot()
+                        if trial:
+                            state['xrp33'] = trial.report(db, now)
+                    except Exception as exc:
+                        print('REPORT33_SKIP',type(exc).__name__,flush=True)
                     state['history'] = {s:dict(m['test'], through=m['through'], trained=m['n'])
                                         for s,m in models.items()}
                     publish(root,state)
+                    publish33(state)
             except Exception as exc:
                 print('REPORT32_SKIP',type(exc).__name__,flush=True)
                 time.sleep(10)
