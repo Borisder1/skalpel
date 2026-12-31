@@ -16,14 +16,16 @@ class Timing(TestCase):
         return p.scan_wait(ms, boundary_delay(ms, 52, seconds))
 
     def test_shared_close(self):
-        for t in (0, 2500, 29999, -11000, -1):
-            self.assertEqual(self.wait(p.H4+t), (30000-t)/1000)
-        self.assertEqual(self.wait(p.H4+30000), 0)
+        for t in (0, 2500, 29999, 30000, 94999, -11000, -1):
+            self.assertEqual(self.wait(p.H4+t), (95000-t)/1000)
+        self.assertEqual(self.wait(p.H4+95000), 0)
         self.assertEqual(self.wait(p.H4-40000), 0)
-        self.assertEqual(self.wait(p.H4-40000, .5), 70)
+        self.assertEqual(self.wait(p.H4-40000, .5), 135)
 
     def test_other_m15_unmodified(self):
         for i in range(1, 16):
+            if i%4 == 0:
+                continue
             for delta in (-11000, 0, 5000, 30000):
                 ms = i*p.M15+delta
                 self.assertEqual(self.wait(ms), boundary_delay(ms, 52, .2))
@@ -32,7 +34,7 @@ class Timing(TestCase):
         for gap in (.20, .5):
             for ms in range(p.H4-65000, p.H4+65001, 131):
                 wait = self.wait(ms, gap)
-                self.assertLessEqual(wait, 95)
+                self.assertLessEqual(wait, 160)
                 self.assertEqual(self.wait(ms + round(1000*wait), gap), 0)
 
     def test_background_defer_edges(self):

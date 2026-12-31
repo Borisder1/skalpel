@@ -21,6 +21,7 @@ class Feed:
         self.wanted=OrderedDict()
         self.live={}
         self.closed33={}
+        self.arrivals34={}
         self.anchor={}
         self.thread=None
         self.retry=0
@@ -36,6 +37,7 @@ class Feed:
                 old,_=self.wanted.popitem(last=False)
                 self.live.pop(old,None)
                 self.closed33.pop(old,None)
+                self.arrivals34.pop(old,None)
                 self.anchor.pop(old,None)
             if self.wanted and (not self.thread or not self.thread.is_alive()):
                 self.thread=threading.Thread(target=self.worker,name='kline30',daemon=True)
@@ -54,9 +56,12 @@ class Feed:
             if v['confirm'] is True:
                 from close33 import confirmed
                 event = confirmed(msg, now)
-                if event:
-                    with self.lock:
-                        if sym in self.wanted:
+                from close33 import arrival
+                diagnostic = arrival(msg,now,event)
+                with self.lock:
+                    if sym in self.wanted:
+                        self.arrivals34[sym] = diagnostic
+                        if event:
                             self.closed33[sym] = event
                 return
             start,end,trade,stamp=map(int,(v['start'],v['end'],v['timestamp'],msg['ts']))

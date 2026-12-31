@@ -8,19 +8,22 @@ _RECENT = deque(maxlen=100)
 M5 = 300_000
 M15 = 3 * M5
 H4 = 16 * M15
-H4_SETTLE = 30_000
+H1 = 4 * M15
+H1_SETTLE = 50_000
+H1_WINDOW = 120_000
+H4_SETTLE = 95_000
 H4_WINDOW = 180_000
 
 
 def scan_wait(ms, normal):
-    """Keep the M15 guard. At a shared close wait until H4 + 30s."""
+    """Apply the hourly quiet window even when the ordinary guard crosses a close."""
     target = ms + round(normal * 1000)
-    return normal + max(0, H4_SETTLE - target % H4) / 1000
+    return normal + max(0, H4_SETTLE - target % H4, H1_SETTLE - target % H1) / 1000
 
 
 def dispatch_budget(ms, nominal):
     """Allow a cold 52 x 2 batch at 500 ms per request plus 8 s of headroom."""
-    if ms % M15 < 35000 or ms % H4 < H4_WINDOW:
+    if ms % M15 < 35000 or ms % H4 < H4_WINDOW or ms % H1 < H1_WINDOW:
         nominal = max(nominal, 60)
     return min(65, max(40, nominal))
 
@@ -70,6 +73,8 @@ def phase(ms):
 def floor(ms):
     if ms % H4 < H4_WINDOW:
         return .50
+    if ms % H1 < H1_WINDOW:
+        return .38
     return {'M15': .38, 'M5': .30, 'other': .20}[phase(ms)]
 
 
@@ -78,6 +83,9 @@ def defer(ms):
     h4_offset = (ms + 5000) % H4 - 5000
     if h4_offset < H4_WINDOW:
         return (H4_WINDOW - h4_offset) / 1000
+    hour = (ms + 5000) % H1 - 5000
+    if hour < H1_WINDOW:
+        return (H1_WINDOW - hour) / 1000
     period = phase(ms)
     if period == 'other':
         return 0.
