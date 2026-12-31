@@ -28,6 +28,24 @@ def confirmed(msg, now):
         return
 
 
+def arrival(msg, now, event):
+    """Classify confirmed messages by their intended boundary without relaxing validation."""
+    try:
+        boundary = int(msg['data'][0]['start'])+M15
+        ts = int(msg['ts'])
+        if event:
+            return boundary,'accepted'
+        if ts<boundary or now<boundary:
+            return boundary,'early'
+        if ts>now:
+            return boundary,'ahead'
+        if now-ts>3000:
+            return boundary,'late'
+        return boundary,'invalid'
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError):
+        return None
+
+
 def prepare(feed, symbols, ms):
     """Freeze only evidence already present before the first batch starts."""
     from kline30 import name
@@ -36,13 +54,18 @@ def prepare(feed, symbols, ms):
         if ms-bucket >= 120000 or (RECENT and RECENT[-1]['t'] >= bucket):
             return
     before = {}
+    arrivals = Counter()
     with feed.lock:
         for symbol in symbols:
             sym = name(symbol)
+            record = feed.arrivals34.get(sym)
+            if record and record[0]==bucket:
+                arrivals[record[1]] += 1
             event = feed.closed33.get(sym)
             anchor = feed.anchor.get(sym)
             if event and bucket <= event[0] <= ms and event[1][0] == bucket-M15:
                 before[symbol] = (event, anchor is not None and bucket-M15 <= anchor < bucket)
+    print("ARRIVALS34",json.dumps(dict(t=bucket,selected=len(symbols),**arrivals)),flush=True)
     return bucket, ms, tuple(symbols), before
 
 
