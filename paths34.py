@@ -11,8 +11,8 @@ DAY = 3*HOLD
 ARMS = ('2R','3R','5R','protect','confirm','cheap')
 
 
-def path(rows, offset, sign, stop, target_r, rates, protect=False):
-    entry = rows[offset][1]
+def path(rows, offset, sign, stop, target_r, rates, protect=False, *, limit=None):
+    entry = rows[offset][1] if limit is None else limit
     distance = sign*(entry-stop)
     target = entry+sign*target_r*distance
     if not (distance>0 and min(stop,target)>0 and isfinite(target+stop)):
@@ -29,6 +29,12 @@ def path(rows, offset, sign, stop, target_r, rates, protect=False):
         if sign*(o-stop)<=0:
             end,reason = o,'stop'
             break
+        if limit is not None and i==offset:
+            # Touch order is unknown. Charge a stop, never credit a same-minute TP.
+            if sign*(worst-stop)<=0:
+                end,reason,tie = stop,'stop',sign*(best-target)>=0
+                break
+            continue
         if sign*(o-target)>=0:
             end,reason = target,'tp'
             break

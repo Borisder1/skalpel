@@ -15,6 +15,7 @@ BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
            (('🧪 Повтор','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
            (('📊 Входи','pairs'),('💡 Ідеї','ideas'),('⏳ Вперед','forward')),
+           (('🕒 V35','v35'),('🔬 M5 та 5R','m535'),('📉 Розбір Demo','loss35')),
            (('🎯 Цілі R','v34'),('🔎 BTC_RS','rs34'),('💱 FX 8 год','fx34')),
            (('🧪 V33','v33'),('⚖️ З Fib і без','ab33'),('🟣 XRP','xrp33')),
            (('💱 Рух FX','fx33'),('🕯 Свічки','api33')),
@@ -29,7 +30,7 @@ BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('💰 PnL','pnl'),('🔍 Фільтри','gates')),
            (('📐 Моделі','ml'),('💹 Спреди','quotes'),('🤖 API','usage')),
            (('🩺 Стан','panel'),('📅 Календар','calendar')))
-COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'v24','v25','v26','v27','v28','v29','status','ml'}
+COMMANDS = {cmd.split()[0] for row in BUTTONS for _,cmd in row} | {'export35','v24','v25','v26','v27','v28','v29','status','ml'}
 JOBS = queue.Queue(maxsize=4)
 OWNER = ''
 
@@ -99,6 +100,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd.split() and cmd.split()[0] in ('v35','m535','loss35'):
+        from view35 import show
+        return show(cmd,read(root,'capture35.json'),read(root,'replay28.json'),stamp)
     if cmd in ('v34','rs34','fx34'):
         from view34 import show
         return show(cmd,read(root,'edge34.json'),stamp)
@@ -195,7 +199,8 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V34.0  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V35.0  /  Bybit Demo','RAM воркера · '+ram(),
+        'V35 /v35 · /m535 · /loss35',
         'V34 /v34 · /rs34 · /fx34',
         'V33 /v33 · /ab33 · /xrp33 · /fx33 · /api33',
         'V32 /v32 · /forecast · /audit32 · /edge32 · /history32',
@@ -275,7 +280,10 @@ def chart(root,cmd):
 
 def post(token,method,payload,photo=None):
     url = 'https://api.telegram.org/bot'+token+'/'+method
-    kwargs = dict(data=payload,files={'photo':('chart.png',photo,'image/png')}) if photo else dict(json=payload)
+    if method=='sendDocument':
+        kwargs = dict(data=payload,files={'document':('BTC35.jsonl.gz',photo,'application/gzip')})
+    else:
+        kwargs = dict(data=payload,files={'photo':('chart.png',photo,'image/png')}) if photo else dict(json=payload)
     response = requests.post(url,timeout=12,allow_redirects=False,**kwargs)
     if response.status_code!=200 or not response.json().get('ok'):
         raise RuntimeError('telegram')
@@ -304,7 +312,14 @@ def run(root,token):
                     pass
             action = cmd.split()[0]
             photo = None
-            if action=='chart':
+            if action=='export35' and not cb:
+                from view35 import export
+                payload = export(root)
+                if payload:
+                    post(token,'sendDocument',dict(chat_id=OWNER,protect_content=True),payload)
+                    continue
+                text = 'Ще немає завершених годин для експорту.'
+            elif action=='chart':
                 if time.monotonic()-last_chart<10:
                     text = 'Між графіками зачекайте 10 секунд.'
                 else:
@@ -315,7 +330,7 @@ def run(root,token):
                         print('TG25_CHART_SKIP',type(exc).__name__,flush=True)
                         text = 'Графік недоступний. Перевірте дані або повторіть пізніше.'
             else:
-                text = report(root,cmd if action=='losses' else action)
+                text = report(root,cmd if action in ('losses','loss35') else action)
             send(token,text,photo)
             kind = 'photo' if photo else 'text'
             print('TG25_SENT',kind,flush=True)
