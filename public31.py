@@ -28,6 +28,13 @@ def dispatch_budget(ms, nominal):
     return min(65, max(40, nominal))
 
 
+def scanner_budget(ms, nominal, count, frames):
+    # Only the full dual-frame public scanner batch at a four-hour rollover.
+    if ms % H4 < H4_WINDOW and count >= 50 and set(frames)=={'15m','4h'}:
+        return 85
+    return dispatch_budget(ms, nominal)
+
+
 class Recovery:
     """Keep the first missing timestamp per pair within a single scanner M15."""
     def __init__(self):

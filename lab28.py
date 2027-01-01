@@ -116,6 +116,11 @@ def load(file,fx,cfg,cache,now,allow):
                 except Exception:
                     cache[key]['v35']=None
                 try:
+                    import sweep36
+                    cache[key]['v36']=sweep36.m5_study(rows,side,stop,ctx,rates(events))
+                except Exception:
+                    cache[key]['v36']=None
+                try:
                     cache[key]['observation']=study29.observation(ctx,start,side,symbol,stop,rows,first)
                 except (TypeError,KeyError,ValueError,AttributeError,ArithmeticError):
                     cache[key]['observation']=None
@@ -205,6 +210,12 @@ def worker(root,cfg,ledger=None):
                         except Exception as exc:
                             print('TRIAL31_SKIP',type(exc).__name__,flush=True)
                     if label=='crypto' and r['loaded']==r['rows']:
+                        try:
+                            import sweep36
+                            report['m536']=sweep36.selected(caches[label])
+                            print('M536',json.dumps(report['m536'],separators=(',',':'),allow_nan=False),flush=True)
+                        except Exception as exc:
+                            print('M536_SKIP',type(exc).__name__,flush=True)
                         try:
                             import lab35
                             report['lab35']=lab35.compare(caches[label])

@@ -1,0 +1,101 @@
+//@version=6
+indicator("SKALPEL V36 · Sweep M15", overlay = true)
+string mode = input.string("Confirm", "Вхід", options = ["Early", "Confirm", "Delay", "Fib 61.8", "Control 60", "Control 65"])
+int rr = input.int(3, "Ціль у R", minval = 2, maxval = 5)
+float fee = input.float(7.5, "Витрати на сторону, б.п.", minval = 0, step = 0.5) / 10000
+int after = input.time(0, "Перший бар пошуку")
+if not chart.is_standard or not timeframe.isminutes or timeframe.multiplier != 15
+    runtime.error("Відкрийте стандартні свічки 15 хв. Наприклад, BYBIT:BTCUSDT.P")
+
+float ceiling = ta.highest(high[1], 24)
+float floor24 = ta.lowest(low[1], 24)
+float buffer = 0.1 * ta.sma(ta.tr(true), 14)
+bool back = close > floor24 and close < ceiling
+bool down = low < floor24
+bool up = high > ceiling
+var int born = na
+var int side = 0
+var float barrier = na
+var float sl = na
+var float recovery = na
+var bool confirmed = false
+var bool pending = false
+var bool active = false
+var float price = na
+var float tp = na
+var int trades = 0
+var float total = 0.0
+var int slots = 0
+var int gaps = 0
+bool buyCue = false
+bool sellCue = false
+int age = bar_index - born
+bool gap = not na(time[1]) and time != time[1] + 900000
+bool ready = not na(time[24]) and time - time[24] == 24 * 900000
+float drawnStop = na
+float drawnTarget = na
+float drawnEntry = na
+
+if barstate.isconfirmed
+    if gap
+        pending := false
+        active := false
+        confirmed := false
+        born := na
+        gaps += 1
+    // A previous closed bar made the decision. Only its successor's open can fill.
+    if pending
+        pending := false
+        price := open
+        tp := price + rr * (price - sl)
+        active := side * (price - sl) > 0 and math.min(sl, price + 5 * (price - sl)) > 0
+    if active
+        drawnStop := sl
+        drawnTarget := tp
+        drawnEntry := price
+        float best = side == 1 ? high : low
+        float worst = side == 1 ? low : high
+        float finish = na
+        if side * (open - sl) <= 0
+            finish := open
+        else if side * (open - tp) >= 0
+            finish := tp
+        else if side * (worst - sl) <= 0
+            finish := sl
+        else if side * (best - tp) >= 0
+            finish := tp
+        else if age == 32
+            finish := close
+        if not na(finish)
+            total += (side * (finish - price) - fee * (price + finish)) / (math.abs(price - sl) + fee * (price + sl))
+            trades += 1
+            active := false
+    if not na(born) and age == 1
+        bool intact = side == 1 ? low > sl : high < sl
+        confirmed := intact and side * (close - barrier) > 0 and side * (close - open) > 0
+        float threshold = mode == "Fib 61.8" ? 0.618 : mode == "Control 60" ? 0.60 : mode == "Control 65" ? 0.65 : 0.0
+        pending := confirmed and mode != "Early" and mode != "Delay" and recovery >= threshold
+    if not na(born) and age == 2 and mode == "Delay"
+        pending := confirmed and (side == 1 ? low > sl : high < sl)
+    if time >= after and ready and (na(born) or age >= 32) and back and down != up
+        born := bar_index
+        slots += 1
+        side := down ? 1 : -1
+        barrier := down ? high : low
+        sl := down ? low - buffer : high + buffer
+        recovery := (down ? close - low : high - close) / (high - low)
+        confirmed := false
+        pending := mode == "Early"
+    buyCue := pending and side == 1
+    sellCue := pending and side == -1
+
+plotshape(buyCue, "LONG", shape.triangleup, location.belowbar, color.teal, text = "L", size = size.tiny)
+plotshape(sellCue, "SHORT", shape.triangledown, location.abovebar, color.red, text = "S", size = size.tiny)
+plot(drawnEntry, "Вхід", color.gray, style = plot.style_linebr)
+plot(drawnStop, "SL", color.red, style = plot.style_linebr)
+plot(drawnTarget, "TP", color.teal, style = plot.style_linebr)
+var table panel = table.new(position.top_right, 1, 3, bgcolor = color.rgb(19, 30, 45))
+if barstate.islast
+    table.cell(panel, 0, 0, mode + " · " + str.tostring(rr) + "R · SIM", text_color = color.aqua)
+    table.cell(panel, 0, 1, "Закрито " + str.tostring(trades) + " / сигналів " + str.tostring(slots), text_color = color.white)
+    table.cell(panel, 0, 2, "R/угоду " + (trades > 0 ? str.tostring(total / trades, "#.###") : "—") + " · розриви " + str.tostring(gaps), text_color = color.white)

@@ -291,7 +291,7 @@ DAY=86400000
 
 def daily(db,ledger,end):
     start=end-DAY
-    lines=['SKALPEL V35.0 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
+    lines=['SKALPEL V36.0 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
     counts=db.execute('SELECT sum(selected),sum(checked),sum(limits),sum(requests) FROM health19 WHERE bucket>=? AND bucket<?',
                       (start,end)).fetchone()
     if counts[0]:
@@ -367,7 +367,7 @@ def daily(db,ledger,end):
                     for key,v in shadow193.summary(secondary).items():
                         lines.append(f"{key} · накопичено {v['n']} · очікують {v['pending']} · середнє {v['mean'] if v['n'] else '—'}R")
     except (sqlite3.Error,ValueError,TypeError,KeyError):
-        lines.append('V35.0 · немає даних')
+        lines.append('V36.0 · немає даних')
     return '\n'.join(lines)
 
 
@@ -383,7 +383,7 @@ def start_worker(lab,token,chat,fx):
                     time.sleep(shift)
                     continue
                 end=now//DAY*DAY
-                with closing(sqlite3.connect(lab.path,timeout=.3)) as db:
+                with closing(sqlite3.connect(lab.path,timeout=2)) as db:
                     schema(db)
                     with db:
                         if not db.execute("SELECT 1 FROM reports19 LIMIT 1").fetchone():
@@ -403,7 +403,7 @@ def start_worker(lab,token,chat,fx):
                     try:
                         work(db,now)
                     except Exception as exc:
-                        print('M1_RETRY',type(exc).__name__)
+                        print('M1_RETRY',type(exc).__name__,getattr(exc,'sqlite_errorname','-'))
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='samples'").fetchone():
                         research.upgrade(db,experiment,limit=128 if reported is None else 8)
                         if reported!=now//900000:
@@ -425,7 +425,7 @@ def start_worker(lab,token,chat,fx):
                         print('SHADOW193_RETRY',type(exc).__name__)
                     reported=current
             except Exception as exc:
-                print('M1_RETRY',type(exc).__name__)
+                print('M1_RETRY',type(exc).__name__,getattr(exc,'sqlite_errorname','-'))
             time.sleep(60)
     threading.Thread(target=run,name='m1-research',daemon=True).start()
     threading.Thread(target=fx,name='fx-research',daemon=True).start()

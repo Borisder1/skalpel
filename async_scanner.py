@@ -188,7 +188,8 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
     # Leave space for the existing backoff and single retry after a cold rollover.
     # No deadline changes on the urgent path or across the next M15 close.
     stamp = int(time.time()*1000)
-    deadline = time.monotonic() + public31.dispatch_budget(stamp, budget)
+    seconds = public31.scanner_budget(stamp, budget, len(symbols), results)
+    deadline = time.monotonic() + seconds
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         tasks = {pool.submit(load, sym, tf, min(int(limit), 500), fetch,
                              errors, deadline): (sym, tf)
@@ -218,7 +219,8 @@ def get_market_data_parallel(symbols, timeframes_and_limits, exchange=None, erro
     if stats is not None:
         stats.update(counts)
         stats.setdefault("ws15",0)
-        stats.update(cache_keys=len(CACHE.rows), interval_ms=round(PACER.interval*1000),
+        stats.update(budget_s=seconds, deferred=sum(x=="DEFERRED" for x in errors.values()),
+                     cache_keys=len(CACHE.rows), interval_ms=round(PACER.interval*1000),
                      task_p95_ms=sorted(latency)[math.ceil(.95*len(latency))-1] if latency else 0,
                      http_p95_ms=sorted(t[3] for t in timings)[math.ceil(.95*len(timings))-1] if timings else 0,
                      requests=len(timings))
