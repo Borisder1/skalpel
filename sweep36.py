@@ -2,7 +2,7 @@
 from collections import defaultdict
 from random import Random
 
-from paths34 import DAY, avg, path, stats
+from paths34 import DAY, FEE, avg, path, stats
 from replay194 import STEP, _validated
 
 TARGETS = (2, 3, 4, 5)
@@ -24,6 +24,15 @@ def cue(rows, i):
     return sign, wick-sign*.1*atr, sign*(close-wick)/(high-low)
 
 
+def simulate(rows, offset, sign, stop, target, rates):
+    result = path(rows, offset, sign, stop, target, rates)
+    entry = rows[offset][1]
+    distance = sign*(entry-stop)
+    # Keep before/after friction on one budget, also expose pure price multiples.
+    result['price_r'] = result['price'] * (distance + FEE*(entry+stop)) / distance
+    return result
+
+
 def outcomes(rows, i, signal, delta):
     sign, stop, recovery = signal
     window = [b[:5] for b in rows[i+1:i+1+BARS]]
@@ -33,7 +42,7 @@ def outcomes(rows, i, signal, delta):
         price = window[offset][1]
         if sign*(price-stop) <= 0 or min(stop, price+5*(price-stop)) <= 0:
             return None
-        return {r:path(window, offset, sign, stop, r, {}) for r in TARGETS}
+        return {r:simulate(window, offset, sign, stop, r, {}) for r in TARGETS}
 
     arms = {'early':leg(0)}
     _, o, high, low, close = window[0]
@@ -96,7 +105,8 @@ def detail(series):
     plus = sum(max(v['net'],0) for v in live)
     minus = sum(max(-v['net'],0) for v in live)
     return dict(n=a['n'], per=a['per'], trade=a['trade'], stress=a['stress'],
-                gross=avg([v['price'] for v in live]), wins=a['wins'], tp=a['tp'],
+                gross=avg([v['price_r'] for v in live]), before=avg([v['price'] for v in live]),
+                wins=a['wins'], tp=a['tp'],
                 pf=round(plus/minus,4) if minus else None,
                 dd=a['dd'], ties=a['ties'], positive=a['positive'])
 
@@ -147,7 +157,7 @@ def m5_study(rows, side, stop, ctx, rates):
         if mode not in ('market','confirm') or sign*(rows[i][1]-stop)<=0:
             continue
         for r in TARGETS:
-            result[mode+str(r)] = path(rows,i,sign,stop,r,rates)
+            result[mode+str(r)] = simulate(rows,i,sign,stop,r,rates)
     return result
 
 

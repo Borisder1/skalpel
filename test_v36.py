@@ -61,6 +61,11 @@ class Sweep(unittest.TestCase):
         b[29]=(b[29][0],100,120,99,100,20)
         first,second=replay(a)[0][-1],replay(b)[0][-1]
         self.assertEqual(first.keys(),second.keys())
+        for mode in ('early','confirm'):
+            result = second[mode][3]
+            self.assertAlmostEqual(result['price_r'],3)
+            self.assertLess(result['price'],result['price_r'])
+            self.assertAlmostEqual(result['net']+result['fee'],result['price'])
         self.assertNotEqual(first['confirm'][3],second['confirm'][3])
 
     def test_reserved_before_filter_and_boundary(self):
