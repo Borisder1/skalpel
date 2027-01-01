@@ -68,7 +68,7 @@ def candles(fetch,symbol,end,count):
 def update(file,symbol,launch,end,fetch,*,defer_old=False,issues=None):
     """Refresh the latest closed bars, then fill backwards one page per turn."""
     floor = max(end-SIZE*STEP, (launch+STEP-1)//STEP*STEP)
-    with closing(sqlite3.connect(file,timeout=.25)) as db:
+    with closing(sqlite3.connect(file,timeout=2)) as db:
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS bars(sym,t,o,h,l,c,v,PRIMARY KEY(sym,t))')
             db.execute('DELETE FROM bars WHERE sym=? AND t<?',(symbol,floor))
@@ -178,4 +178,4 @@ class Universe:
                 self.due[symbol] = now+5000
             record('ARCH23_'+symbol,dict(asof=end,bars=len(rows),complete=complete,partial=paused))
         except Exception as exc:
-            record('ARCH23_'+symbol,dict(asof=end,error=type(exc).__name__))
+            record('ARCH23_'+symbol,dict(asof=end,error=type(exc).__name__,sqlite=getattr(exc,'sqlite_errorname',None)))
