@@ -1597,6 +1597,12 @@ def run_bot():
         edge34.start(_data_dir)
     except Exception as exc:
         print("EDGE34_DISABLED", type(exc).__name__)
+    try:
+        import capture35
+        capture35.start(_data_dir)
+    except Exception as exc:
+        capture35 = None
+        print("CAPTURE35_DISABLED", type(exc).__name__)
     minute_lab.start_worker(lab, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, lambda: forex_lab.run(_data_dir,submit_fx))
     try:
         import research194
@@ -1611,7 +1617,7 @@ def run_bot():
         print('RESEARCH24_DISABLED',type(exc).__name__)
     try:
         import lab28
-        lab28.start(_data_dir,startup_config)
+        lab28.start(_data_dir,startup_config,lab.ledger)
     except Exception as exc:
         print('REPLAY28_DISABLED',type(exc).__name__)
     cycle_index = 0
@@ -1626,7 +1632,7 @@ def run_bot():
     leverage = startup_config.get('leverage', 3.0)
     risk_pct = startup_config.get('risk_pct', 0.30)
     send_telegram_message(
-        f"🚀 <b>SKALPEL V34.0 (Demo)</b> активовано!\n"
+        f"🚀 <b>SKALPEL V35.0 (Demo)</b> активовано!\n"
         f"🏦 Виділений Пул: <b>${session_start_equity:,.2f} USDT</b> (ROI: <b>{init_pool['pool_roi_pct']:+.2f}%</b>)\n"
         f"⚙️ Плече: <b>{leverage}x</b> · Ризик 1R: <b>{risk_pct}% (~$90)</b> · Захист дня: <b>-{max_daily_loss_pct}%</b>\n"
         f"📡 Ліквідних пар у Радарі: <b>{len(all_symbols)}</b>. Починаю полювання за закритими свічками..."
@@ -2845,10 +2851,15 @@ def run_bot():
             except Exception as exc:
                 print("RESEARCH194_ERROR", type(exc).__name__)
         if api_alert.due(not healthy or cycle_rate_limits > 0):
-            send_telegram_message(f"⚠️ SKALPEL V34.0 · 3 проблемні цикли поспіль. "
+            send_telegram_message(f"⚠️ SKALPEL V35.0 · 3 проблемні цикли поспіль. "
                                   f"Перевірено {cycle_scanned}/{len(cycle_symbols)}, "
                                   f"ліміти {cycle_rate_limits}, режим {regime_name}")
         transport.update(recovery.observe(now_ms, funnel.outcome, fresh_pairs))
+        if capture35:
+            try:
+                capture35.scanner.observe(now_ms,funnel.outcome,fresh_pairs)
+            except Exception as exc:
+                print("GAPS35_SKIP", type(exc).__name__)
         print("MARKET_IO", json.dumps(dict(transport, reference=ref, rate_limits=cycle_rate_limits,
                                           evaluated=cycle_scanned, healthy=healthy)))
         if healthy:

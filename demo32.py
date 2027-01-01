@@ -132,6 +132,7 @@ def check(row, linked, trades, closes, now):
     result = dict(net=fsum(pnl), fills=len(seen), gross=sign*(fsum(exit_cash)-size*entry))
     if len(fees) == len(seen):
         result['fee'] = fsum(fees)
+        result['turnover'] = size*entry+fsum(exit_cash)
     try:
         snap = json.loads(row.get('factors_snapshot') or '{}')
     except (ValueError, TypeError):
@@ -200,6 +201,11 @@ def summarize(rows, records, now):
     report = dict(asof=now, status=status, ledger=len(rows), matched=n, reasons=dict(reasons),
                   fills=sum(x['fills'] for x in verified), net=total('net'), gross=total('gross'),
                   fees=total('fee'), fee_n=sum('fee' in x for x in verified))
+    if report['fee_n'] and total('turnover'):
+        report['fee_bps35'] = round(10000*report['fees']/total('turnover'),6)
+    adverse = [max(0.,x['quote']) for x in verified if 'quote' in x]
+    if adverse:
+        report['adverse_bps35'] = round(fsum(adverse)/len(adverse),6)
     for k in ('plan', 'quote'):
         bps = [a[k] for a in verified if k in a]
         report[k] = dict(n=len(bps), mean_bps=round(fsum(bps)/len(bps), 5) if bps else None,

@@ -111,6 +111,11 @@ def load(file,fx,cfg,cache,now,allow):
                             arms=first,short=first,tail=any(x['open'] for x in first.values()))
             if not fx:
                 try:
+                    import lab35
+                    cache[key]['v35']=lab35.study(rows,side,stop,ctx,rates(events))
+                except Exception:
+                    cache[key]['v35']=None
+                try:
                     cache[key]['observation']=study29.observation(ctx,start,side,symbol,stop,rows,first)
                 except (TypeError,KeyError,ValueError,AttributeError,ArithmeticError):
                     cache[key]['observation']=None
@@ -177,7 +182,7 @@ def load(file,fx,cfg,cache,now,allow):
                 pairs=sim.paired(records),protection=sim.protection(records),rs=sim.relative_strength(records)),bool(counts['fetch'])
 
 
-def worker(root,cfg):
+def worker(root,cfg,ledger=None):
     caches={'crypto':{},'fx':{}}
     due=time.monotonic()+120
     time.sleep(25)
@@ -200,6 +205,15 @@ def worker(root,cfg):
                         except Exception as exc:
                             print('TRIAL31_SKIP',type(exc).__name__,flush=True)
                     if label=='crypto' and r['loaded']==r['rows']:
+                        try:
+                            import lab35
+                            report['lab35']=lab35.compare(caches[label])
+                            print('LAB35',json.dumps(report['lab35'],separators=(',',':'),allow_nan=False),flush=True)
+                            if ledger:
+                                report['loss35']=lab35.losses(ledger)
+                                print('LOSS35',dict(report['loss35']['counts']),flush=True)
+                        except Exception as exc:
+                            print('LAB35_SKIP',type(exc).__name__,flush=True)
                         try:
                             import audit31
                             report['sides31']=audit31.side_replay(caches[label].values())
@@ -250,8 +264,8 @@ def worker(root,cfg):
         time.sleep(5 if any(report[k]['loaded']<report[k]['rows'] for k in caches if k in report) else 120)
 
 
-def start(root,c):
-    threading.Thread(target=worker,args=(Path(root),config(c)),daemon=True,name='replay28').start()
+def start(root,c,ledger=None):
+    threading.Thread(target=worker,args=(Path(root),config(c),ledger),daemon=True,name='replay28').start()
 
 
 def drift(rows):

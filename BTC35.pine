@@ -1,0 +1,35 @@
+//@version=6
+strategy("SKALPEL 35 BTCUSDT H1 research", overlay = true, pyramiding = 0,
+    calc_on_every_tick = true, calc_on_order_fills = false, process_orders_on_close = false,
+    commission_type = strategy.commission.percent, commission_value = 0.055)
+// Free chart companion. B and C require realtime observations.
+// Strategy tester fills and holding periods differ from the Bybit event replay.
+string arm = input.string("A", "Timing", options = ["A", "B", "C"])
+bool fib = input.bool(false, "Require 38.2–61.8% retracement")
+if timeframe.in_seconds() != 3600 or not chart.is_standard
+    runtime.error("Use a standard 60-minute candle chart.")
+[o4, h4, l4, c4] = request.security(syminfo.tickerid, "240",
+    [open[1], high[1], low[1], close[1]], lookahead = barmerge.lookahead_on)
+int side = c4 > o4 ? 1 : c4 < o4 ? -1 : 0
+float unit = math.max(high[1] - low[1], close[1] * 0.003)
+float ratio = h4 > l4 ? (side > 0 ? h4 - low : high - l4) / (h4 - l4) : na
+bool raw = (side == 1 and close > high[1]) or (side == -1 and close < low[1])
+varip int active = na
+varip int bucket = na
+varip bool fired = false
+if na(bucket) or bucket != time
+    bucket := time
+    active := na
+    fired := false
+if not raw
+    active := na
+else if na(active) and barstate.isrealtime
+    active := timenow
+bool ready = arm == "A" ? barstate.isconfirmed : barstate.isrealtime and (arm == "B" or (not na(active) and timenow - active >= 300000))
+if raw and ready and not fired
+    fired := true
+    if (not fib or (ratio >= 0.382 and ratio <= 0.618)) and strategy.position_size == 0 and unit > 0
+        strategy.entry("lab", side == 1 ? strategy.long : strategy.short, qty = 1.0 / unit)
+        strategy.exit("2R", "lab", loss = math.max(1, math.round(unit / syminfo.mintick)), profit = math.max(1, math.round(2 * unit / syminfo.mintick)))
+plot(high[1], "Prior high", color = color.teal)
+plot(low[1], "Prior low", color = color.orange)

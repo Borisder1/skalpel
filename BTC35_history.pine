@@ -1,0 +1,21 @@
+//@version=6
+strategy("SKALPEL 35 B only · history ticks", overlay = true, pyramiding = 0,
+    calc_on_every_tick = true, calc_on_every_history_tick = true,
+    calc_on_order_fills = false, process_orders_on_close = false,
+    commission_type = strategy.commission.percent, commission_value = 0.055)
+// Optional Premium / Ultimate probe on standard H1 candles.
+// No isconfirmed test or inferred historical clock. Only the first breakout is eligible.
+if timeframe.in_seconds() != 3600 or not chart.is_standard
+    runtime.error("Use a standard 60-minute candle chart.")
+[o4, c4] = request.security(syminfo.tickerid, "240", [open[1], close[1]], lookahead = barmerge.lookahead_on)
+float unit = math.max(high[1] - low[1], close[1] * 0.003)
+bool up = c4 > o4 and close > high[1]
+bool down = c4 < o4 and close < low[1]
+varip int fired = na
+if (up or down) and (na(fired) or fired != time)
+    fired := time
+    if strategy.position_size == 0 and unit > 0
+        strategy.entry("B", up ? strategy.long : strategy.short, qty = 1.0 / unit)
+        strategy.exit("2R", "B", loss = math.max(1, math.round(unit / syminfo.mintick)), profit = math.max(1, math.round(2 * unit / syminfo.mintick)))
+plot(high[1], "Prior high", color = color.teal)
+plot(low[1], "Prior low", color = color.orange)
