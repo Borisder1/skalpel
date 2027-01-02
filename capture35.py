@@ -187,6 +187,11 @@ def publish(root,db,engine,ring,now,cfg,retries):
     tmp.write_text(encode(state))
     tmp.replace(root/'capture35.json')
     print('REPLAY35',encode(state),flush=True)
+    try:
+        import adaptive37
+        adaptive37.publish(root,rows,flows,now)
+    except Exception as exc:
+        print('ADAPT37_SKIP',type(exc).__name__,flush=True)
 
 
 def session(root,db,retries):
