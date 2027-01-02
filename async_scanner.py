@@ -4,6 +4,7 @@ from market_transport import PACER, CACHE, load, Counter
 import time
 import concurrent.futures
 import requests
+import pressure38
 
 _SESSION = requests.Session()
 _TF_MAP = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "D"}
@@ -40,6 +41,7 @@ def _fetch_kline_direct(symbol: str, timeframe: str, limit: int = 80, errors=Non
         start = time.monotonic()
         try:
             r = _SESSION.get(url, params=params, timeout=6)
+            pressure38.public('scanner/kline',r)
             if r.status_code != 200:
                 status = r.status_code
             if r.status_code == 200:
@@ -93,9 +95,10 @@ def scan_all_market_radar(all_symbols: list, cycle_index: int = 0, target_count:
             if not PACER.acquire(time.monotonic()+2):
                 raise TimeoutError("Radar cooldown")
             r = _SESSION.get("https://api.bybit.com/v5/market/tickers", params={"category": "linear"}, timeout=5)
+            pressure38.public('scanner/radar',r)
             if r.status_code == 200:
                 body = r.json()
-                if body.get('retCode') == 10006:
+                if str(body.get('retCode')) == '10006':
                     PACER.backoff(r, 0)
                 lst = body.get("result", {}).get("list", [])
                 _RADAR_CACHE["tickers"] = {item.get("symbol", ""): item for item in lst if item.get("symbol")}
@@ -246,8 +249,14 @@ def fetch_derivatives_snapshot(symbol: str) -> dict:
             params={"category": "linear", "symbol": market_id},
             timeout=5,
         )
+        pressure38.public('scanner/ticker',r)
+        if r.status_code in (403,429):
+            PACER.backoff(r,0)
         if r.status_code == 200:
-            lst = r.json().get("result", {}).get("list", [])
+            payload = r.json()
+            if str(payload.get('retCode')) == '10006':
+                PACER.backoff(r,0)
+            lst = payload.get('result', {}).get('list', [])
             if lst:
                 item = lst[0]
                 fr = float(item.get("fundingRate") or 0.0) * 100.0

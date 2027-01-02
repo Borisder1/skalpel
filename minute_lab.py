@@ -11,6 +11,7 @@ import time
 import zlib
 
 import requests
+import pressure38
 import crypto_research as research
 import walk193
 import execution_quality193
@@ -147,11 +148,12 @@ def public(route,params):
     if not PACER.acquire(time.monotonic()+10):
         raise TimeoutError('cooldown')
     res = requests.get('https://api.bybit.com/v5/market/'+route,params=params,timeout=6)
+    pressure38.public('research/'+route,res)
     if res.status_code in (403,429):
         PACER.backoff(res,0)
     res.raise_for_status()
     payload=res.json()
-    if payload['retCode']==10006:
+    if str(payload['retCode'])=='10006':
         PACER.backoff(res,0)
     if payload['retCode']:
         raise RuntimeError('market data', payload['retCode'])
@@ -291,7 +293,7 @@ DAY=86400000
 
 def daily(db,ledger,end):
     start=end-DAY
-    lines=['SKALPEL V37.0 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
+    lines=['SKALPEL V38.0 · '+datetime.fromtimestamp(start/1000,timezone.utc).date().isoformat()+' UTC']
     counts=db.execute('SELECT sum(selected),sum(checked),sum(limits),sum(requests) FROM health19 WHERE bucket>=? AND bucket<?',
                       (start,end)).fetchone()
     if counts[0]:
@@ -367,7 +369,7 @@ def daily(db,ledger,end):
                     for key,v in shadow193.summary(secondary).items():
                         lines.append(f"{key} · накопичено {v['n']} · очікують {v['pending']} · середнє {v['mean'] if v['n'] else '—'}R")
     except (sqlite3.Error,ValueError,TypeError,KeyError):
-        lines.append('V37.0 · немає даних')
+        lines.append('V38.0 · немає даних')
     return '\n'.join(lines)
 
 

@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 import requests
+import pressure38
 from market_transport import PACER
 from replay194 import STEP, _validated
 from entry21 import session
@@ -21,11 +22,12 @@ def page(cursor):
     if cursor:
         params['cursor'] = cursor
     r = requests.get('https://api.bybit.com/v5/market/instruments-info',params=params,timeout=6)
+    pressure38.public('catalog',r)
     if r.status_code in (403,429):
         PACER.backoff(r,0)
     r.raise_for_status()
     body = r.json()
-    if body['retCode'] == 10006:
+    if str(body['retCode']) == '10006':
         PACER.backoff(r,0)
     if body['retCode'] != 0:
         raise RuntimeError('catalog')

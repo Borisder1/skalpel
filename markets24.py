@@ -7,6 +7,7 @@ from datetime import datetime,timezone
 from xml.etree import ElementTree
 from functools import wraps
 import requests
+import pressure38
 
 from engine24 import frame
 
@@ -45,6 +46,7 @@ def public(route,**kw):
         NEXT=time.monotonic()+.35
         r=requests.get('https://api.bybit.com/v5/market/'+route,
                        params=dict(category='linear',**kw),timeout=5,allow_redirects=False)
+        pressure38.public('chart/'+route,r)
         if r.status_code in (403,429):
             NEXT=time.monotonic()+(600 if r.status_code==403 else 30)
         r.raise_for_status()
