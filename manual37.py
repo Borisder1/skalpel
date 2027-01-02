@@ -56,6 +56,12 @@ def assess(p,old,now):
         status = 'NO_SL'
     elif sign*(mark-sl)<=0:
         status = 'CHECK_SL'
+    elif record['attempted'] and not record.get('verified'):
+        if (sl==number(record['target']) and number(p['tp'])==number(record['expected_tp'])):
+            record['verified'] = True
+            status = 'MOVED'
+        else:
+            status = 'VERIFY'
     elif sign*(sl-entry)>=0:
         status = 'PROTECTED'
     elif record['attempted']:
@@ -103,7 +109,8 @@ def tighten(ex,cfg,symbol,row,save):
             or p['side']*(number(current['mark'])-level)<=0
             or abs(level-entry)>=abs(entry-number(p['sl']))):
         return
-    row.update(status='VERIFY',attempted=True)
+    row.update(status='VERIFY',attempted=True,verified=False,
+               expected_tp=current['tp'],target=str(target))
     save()  # ambiguous responses, restarts and timeouts must not repeat this request
     print('MANUAL37_SL_REQUEST',flush=True)
     res = ex.private_post_v5_position_trading_stop(dict(category='linear',symbol=p['symbol'],
@@ -112,7 +119,7 @@ def tighten(ex,cfg,symbol,row,save):
         return
     after = fresh(ex,p)
     if number(after['sl'])==level and after['tp']==p['tp']:
-        row.update(status='MOVED',position=after)
+        row.update(status='MOVED',position=after,verified=True)
 
 
 LABELS = {'NO_SL':'⚠️ SL у позиції не видно. Перевір захист.',

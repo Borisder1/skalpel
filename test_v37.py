@@ -109,6 +109,18 @@ class Watch(unittest.TestCase):
             self.assertEqual(self.observe(t)[0]['status'],'VERIFY')
         self.post.assert_called_once()
 
+    def test_unverified_tp_survives_restart(self):
+        self.observe(100)
+        self.ex.private_get_v5_position_list.side_effect=[
+            self.response(),self.response(stopLoss='100',takeProfit='0')]
+        self.assertEqual(self.observe(115)[0]['status'],'VERIFY')
+        self.info.update(stopLoss='100',takeProfit='0')
+        self.assertEqual(self.observe(130)[0]['status'],'VERIFY')
+        self.info.update(takeProfit='130')
+        self.assertEqual(self.observe(145)[0]['status'],'MOVED')
+        self.assertEqual(self.observe(160)[0]['status'],'PROTECTED')
+        self.post.assert_called_once()
+
     def test_sub_tick_rounding(self):
         self.info.update(avgPrice='100.01',markPrice='111')
         self.observe(100)
