@@ -6,6 +6,7 @@ import time
 
 import numpy as np
 import requests
+import pressure38
 
 from market_transport import PACER
 from strategy_diagnostics import M15
@@ -31,6 +32,7 @@ def _get(route, symbol, deadline, **args):
         raise TimeoutError
     r = requests.get(_BASE+route, params=dict(category='linear', symbol=symbol, **args),
                      timeout=min(remaining, 3), allow_redirects=False)
+    pressure38.public('context/'+route,r)
     if r.status_code in (403, 429):
         PACER.backoff(r, 0)
         raise TimeoutError

@@ -15,6 +15,8 @@ BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
            (('🧪 Повтор','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
            (('📊 Входи','pairs'),('💡 Ідеї','ideas'),('⏳ Вперед','forward')),
+           (('🧭 V38','v38'),('⚖️ Ручні й модель','compare38')),
+           (('🌐 Ринки','cross38'),('📰 Новини','news38'),('📡 API','api38')),
            (('🛡 Ручні Demo','manual'),('⏱ BTC 5 хв','v37')),
            (('🔬 V36','v36'),('🎯 2–5R','grid36'),('🕔 Sweep M5','m536')),
            (('🕒 V35','v35'),('🔬 M5 та 5R','m535'),('📉 Розбір Demo','loss35')),
@@ -102,6 +104,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd in ('v38','api38','compare38','news38','cross38'):
+        import view38
+        return view38.show(cmd,read(root,'context38.json'))
     if cmd=='manual':
         import manual37
         return manual37.show(read(root,'manual37.json'),int(time.time()))
@@ -210,7 +215,7 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V37.0  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V38.0  /  Bybit Demo','RAM воркера · '+ram(),
         'V36 /v36 · /grid36 · /m536',
         'V35 /v35 · /m535 · /loss35',
         'V34 /v34 · /rs34 · /fx34',
