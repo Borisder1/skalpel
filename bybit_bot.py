@@ -1717,7 +1717,9 @@ def run_bot():
             demo_monitor.report("scanner", {"cycle":cycle_index, "phase":"checking"})
             sync_virtual_trades(CONFIG)
             with _order_lock:
-                synced = _supervisor.ready and time.monotonic() - _supervisor.last_sync <= 45
+                ready = _supervisor.ready
+                sync_age = time.monotonic() - _supervisor.last_sync
+                synced = ready and sync_age <= 45
             bal = safe_api_call(exchange.fetch_balance) or {}
             raw_demo_now = extract_usdt_equity(bal, fallback=0.)
             raw_free_now = float((bal.get("USDT") or {}).get("free") or 0)
@@ -1728,7 +1730,14 @@ def run_bot():
             if day_marker != today:
                 day_marker = today
                 _daily_loss_counter.update(count=0, day=today)
-            if not execution.allowed(CONFIG, equity_now) or not synced or not raw_free_now > 0:
+            permitted_now = execution.allowed(CONFIG, equity_now)
+            if not permitted_now or not synced or not raw_free_now > 0:
+                try:
+                    import guard361
+                    guard361.emit(db.DB_PATH, CONFIG, permitted_now, synced, raw_free_now > 0,
+                                  bool(bal), sync_age > 45)
+                except Exception as diagnostic_error:
+                    print("GUARD361_SKIP", type(diagnostic_error).__name__)
                 demo_monitor.report("scanner", {"cycle":cycle_index, "phase":"blocked",
                                                 "synced":synced,"margin":raw_free_now > 0})
                 print("New entries suspended, position management continues")
