@@ -15,6 +15,8 @@ BUTTONS = ((('📡 Радар','radar'),('💱 Forex','fx')),
            (('📈 BTC 1h','chart BTCUSDT 1h'),('📊 ETH 1h','chart ETHUSDT 1h')),
            (('🧪 Повтор','replay'),('📉 Збитки','losses'),('🩺 Ризик','health28')),
            (('📊 Входи','pairs'),('💡 Ідеї','ideas'),('⏳ Вперед','forward')),
+           (('🔬 V39','v39'),('📉 Розбір R','loss39')),
+           (('📚 Стакан BTC','flow39'),('📰 Реакція BTC','events39')),
            (('🧭 V38','v38'),('⚖️ Ручні й модель','compare38')),
            (('🌐 Ринки','cross38'),('📰 Новини','news38'),('📡 API','api38')),
            (('🛡 Ручні Demo','manual'),('⏱ BTC 5 хв','v37')),
@@ -104,6 +106,9 @@ def sides(row):
 
 
 def report(root,cmd):
+    if cmd.split() and cmd.split()[0] in ('v39','loss39','flow39','events39'):
+        import view39
+        return view39.show(root,cmd)
     if cmd in ('v38','api38','compare38','news38','cross38'):
         import view38
         return view38.show(cmd,read(root,'context38.json'))
@@ -215,7 +220,7 @@ def report(root,cmd):
                           if 'session' in r else 'дані недоступні'))
         return '\n'.join(lines)
     q,p = data('QUALITY194'),data('PORTFOLIO20')
-    return '\n'.join(['SKALPEL V38.0  /  Bybit Demo','RAM воркера · '+ram(),
+    return '\n'.join(['SKALPEL V39.0  /  Bybit Demo','RAM воркера · '+ram(),
         'V36 /v36 · /grid36 · /m536',
         'V35 /v35 · /m535 · /loss35',
         'V34 /v34 · /rs34 · /fx34',
@@ -347,7 +352,7 @@ def run(root,token):
                         print('TG25_CHART_SKIP',type(exc).__name__,flush=True)
                         text = 'Графік недоступний. Перевірте дані або повторіть пізніше.'
             else:
-                text = report(root,cmd if action in ('losses','loss35') else action)
+                text = report(root,cmd if action in ('losses','loss35','loss39') else action)
             send(token,text,photo)
             kind = 'photo' if photo else 'text'
             print('TG25_SENT',kind,flush=True)

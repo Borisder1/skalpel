@@ -68,6 +68,7 @@ class Lab:
             try:
                 rows=fetch(sym,step,end)
                 self.cache[k]=rows
+                self.next.pop(k,None)
                 self.errors.pop(label,None)
                 return rows
             except Exception as exc:
@@ -131,6 +132,12 @@ class Lab:
                 continue
             study38.schedule(self.events,sym,info,manual_now(self.root,seen),seen)
             cards[sym]=info
+        if BTC in cards:
+            try:
+                import events39
+                events39.update(self.root,self.news,self.cache[BTC,F],clock())
+            except Exception as exc:
+                print('EVENTS39_WAIT',type(exc).__name__,flush=True)
         links={}
         btc=self.cache.get((BTC,H),[])
         he=end//H*H
