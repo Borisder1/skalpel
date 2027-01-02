@@ -26,7 +26,8 @@ def ledger_rows(file):
     uri = Path(file).resolve().as_uri()+'?mode=ro'
     with closing(sqlite3.connect(uri, uri=True, timeout=.25)) as db:
         db.row_factory = sqlite3.Row
-        return [dict(r) for r in db.execute("""SELECT symbol,opened_ms,direction,initial_qty,
+        stop = 'stop_loss' if any(r[1]=='stop_loss' for r in db.execute('PRAGMA table_info(trades)')) else 'NULL'
+        return [dict(r) for r in db.execute(f"""SELECT {stop} AS stop_loss,symbol,opened_ms,direction,initial_qty,
             entry_price,pnl,order_id,close_ids,factors_snapshot FROM trades
             WHERE confirmed=1 AND status IN ('WIN','LOSS','FLAT')
             AND length(order_id)>0 AND order_id NOT LIKE 'VIRTUAL_%'
@@ -149,7 +150,7 @@ def check(row, linked, trades, closes, now):
     return 'matched', result
 
 
-def summarize(rows, records, now):
+def summarize(rows, records, now, samples=None):
     selected, counts = [], Counter()
     for r in rows:
         try:
@@ -189,6 +190,12 @@ def summarize(rows, records, now):
                 code, result = check(r, linked, trades, closes, now)
                 if code == 'matched':
                     verified.append(result)
+                    if samples is not None:
+                        samples.append(dict(symbol=r['symbol'].split('/')[0]+'USDT',
+                            entry=float(r['entry_price']), side=1 if r['direction']=='LONG' else -1,
+                            stop=r.get('stop_loss'), net=result['net'], gross=result['gross'],
+                            start=max(int(x['execTime']) for x in trades[linked[0]]),
+                            end=max(int(x['execTime']) for k in linked[1:] for x in trades[k])))
                 else:
                     reasons[code] += 1
         except (KeyError, ValueError, TypeError, ArithmeticError):
@@ -227,6 +234,8 @@ def reader(key, secret):
             raise ValueError('target')
         # A separate, non-redirecting request. Never send order instructions.
         res = requests.get(req['url'], headers=req['headers'], timeout=(3, 7), allow_redirects=False)
+        import pressure38
+        pressure38.public('audit/'+route,res)
         if res.status_code != 200:
             raise ValueError('http')
         data = res.json()
@@ -246,8 +255,14 @@ def run(root, ledger, key, secret):
             if time.monotonic() >= retry and (last != signature or time.monotonic() >= due):
                 first = min((int(r['opened_ms']) for r in rows if r['opened_ms']), default=now+1)
                 records = pages(reader(key, secret), max(first-1000, now-DAYS*DAY), now) if rows else ()
-                report = summarize(rows, records, now)
+                samples = []
+                report = summarize(rows, records, now, samples)
                 publish(root, report)
+                try:
+                    import study39
+                    study39.write(root, 'matched39', dict(asof=now, ledger=len(rows), rows=samples))
+                except Exception as exc:
+                    print('MATCH39_WAIT', type(exc).__name__, flush=True)
                 last = signature
                 due = time.monotonic() + (21600 if report['status'] in ('EMPTY','MATCHED') else 3600)
                 retry = time.monotonic()+300
